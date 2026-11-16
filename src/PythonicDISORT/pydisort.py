@@ -78,9 +78,9 @@ def pydisort(
     NT_cor : optional, bool
         Perform Nakajima-Tanaka intensity corrections?
         The corrections are applied at the quadrature points or, if ``interpolate_mu=True``,
-        directly at the ``mu`` values that are passed to ``u``, as Stamnes' DISORT does,
-        which requires ``|mu| >= 1e-8``. As in Stamnes' DISORT, the corrections are not performed
-        if the pseudo-spherical correction is applied (see ``radii_arr``).
+        directly at the ``mu`` values that are passed to ``u``. 
+        Following Stamnes' DISORT, the corrections are not performed
+        if pseudo-spherical correction is applied (see ``radii_arr``).
     BDRF_Fourier_modes : optional, list of functions
         BDRF Fourier modes, each a float, or a function with arguments ``mu, -mu_p`` of type array
         which output has the same dimensions as the outer product of the two arrays.
@@ -96,34 +96,23 @@ def pydisort(
         This is a pure speed/memory option: the computed fluxes and intensities are identical for
         all three settings.
 
-        - ``None`` (default): no caching; the table is rebuilt on every call.
-        - ``"no_mu0"``: cache the ``mu0``-independent part (the quadrature-node table) and reuse it
-          across all calls with the same discretization; the single direct-beam ``-mu0`` column is
-          still rebuilt each call. Recommended for large batch runs that share ``NQuad`` but vary
-          ``mu0`` (or have no beam, where the whole table is cached).
-        - ``"mu0"``: additionally cache the full table keyed on ``mu0``. Use this only when ``mu0``
-          is constant (or takes few distinct values) across many calls, e.g. a large batch of columns
-          at a fixed solar angle, in which case the associated Legendre table is built just once.
+        - ``None`` (default): no caching.
+        - ``"no_mu0"``: Recommended for large batch runs that share ``NQuad`` but vary
+          ``mu0`` (or have no beam).
+        - ``"mu0"``: Use this only when ``mu0`` is constant (or takes few distinct values) across many calls, 
+        e.g. a large batch of columns at a fixed solar angle.
 
         The cache lives for the lifetime of the process and is bounded (least-recently-used); a run
         with a single discretization keeps a single entry.
     interpolate_mu : optional, bool
         If ``True``, the intensity functions ``u0`` and ``u`` take ``mu`` (cosine of polar angle) as their
         first argument and return the intensity at those ``mu`` values rather than at the quadrature nodes.
-        The intensity at each ``mu`` is computed by the integration of the source function, like Stamnes'
-        DISORT does: the transfer equation is solved exactly along ``mu`` with the source function of the
-        discrete ordinates solution. The result equals that solution at the quadrature nodes and satisfies
-        the boundary conditions at every ``mu``. Vector boundary conditions ``b_pos`` and ``b_neg`` are only
-        known at the quadrature nodes and are interpolated polynomially.
-        It is fastest to pass all the ``mu`` values of interest in one call of ``u``.
     radii_arr : optional, array
         Distance of each layer boundary from the centre of the planet, from the top boundary to the
-        bottom boundary (``NLayers + 1`` values) and in any unit of length, e.g. the radius of the planet
-        plus the altitude of each boundary. If provided, the pseudo-spherical correction is applied:
-        the direct beam is attenuated along its path through the spherical atmosphere rather than
-        through a plane-parallel one, which matters when the sun is low. ``mu0`` is then the cosine of
-        the angle between the beam and the local vertical.
-        The diffuse radiation is still treated as plane-parallel.
+        bottom boundary (``NLayers + 1`` values) in any unit of length. 
+        If provided, pseudo-spherical correction is applied, 
+        though the diffuse radiation is still treated as plane-parallel.
+        Mutually exclusive with NT corrections.
 
     Returns
     -------
@@ -475,7 +464,7 @@ def pydisort(
         return (mu_arr,) + outputs
     flux_up, flux_down, u0, u_star = outputs
 
-    # NT corrections to the intensity but not the flux (refer to section 3.7.2 of the Comprehensive Documentation).
+    # NT corrections to the intensity but not the flux (refer to section 3.7.3 of the Comprehensive Documentation).
     # As in Stamnes' DISORT, they are not performed if the pseudo-spherical correction is applied.
     u = _NT_corrections(
         u_star,

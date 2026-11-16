@@ -328,7 +328,7 @@ def _assemble_intensity_and_fluxes(
         )
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Intensities at arbitrary polar angles by the integration of the source function (refer to section 3.7)
+    # Intensities at arbitrary polar angles by the integration of the source function (refer to section 3.7.1)
     # --------------------------------------------------------------------------------------------------------------------------
     u0._act_dscale_reclassification = _act_dscale_reclassification
     if interpolate_mu:

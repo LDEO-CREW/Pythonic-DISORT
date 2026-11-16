@@ -47,6 +47,7 @@ These notebooks double up as examples of how to use PythonicDISORT. The tests wh
 * Test Problem 7: Absorption + Scattering + All Possible Sources, Lambertian and Hapke Surface Reflectivities (one layer)
 * Test Problem 8: Absorbing / Isotropic-Scattering Medium (multiple layers)
 * Test Problem 9: General Emitting / Absorbing / Scattering Medium (multiple layers)
+* Test Problem PS: Pseudo-spherical correction (`radii_arr`)
 
 (no corresponding Jupyter Notebook)
 * Test Problem 11: Single-Layer vs. Multiple Layers
@@ -54,7 +55,6 @@ These notebooks double up as examples of how to use PythonicDISORT. The tests wh
 * Test Problem D: Derivative functionality
 * Test Problem NT: NT corrections, at the quadrature nodes and at arbitrary polar angles
 * Test Problem IotS: Intensity at arbitrary polar angles (`interpolate_mu=True`)
-* Test Problem PS: Pseudo-spherical correction (`radii_arr`)
 
 # Installation
 

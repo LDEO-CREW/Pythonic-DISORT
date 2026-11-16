@@ -47,7 +47,7 @@ def _build_IotS(
     """Builds the intensity functions `u0` (the 0th Fourier mode) and `u` (all Fourier modes) at arbitrary polar
     angles, which `pydisort` returns if `interpolate_mu=True`, by the integration of the source function (IotS) of
     Stamnes (1982), as in the subroutines `TERPEV`, `TERPSO` and `USRINT` of Stamnes' DISORT.
-    Refer to section 3.7 of the Comprehensive Documentation.
+    Refer to section 3.7.1 of the Comprehensive Documentation.
     This function is wrapped by the `_assemble_intensity_and_fluxes` function.
 
     For every Fourier mode and layer, the source function at a polar angle `mu` follows from the quadrature solution

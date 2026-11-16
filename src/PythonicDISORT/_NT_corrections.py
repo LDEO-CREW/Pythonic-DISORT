@@ -34,7 +34,7 @@ def _NT_corrections(
     This function is wrapped by the `pydisort` function.
     It should be called through `pydisort` and never directly.
     It has many seemingly redundant arguments to maximize precomputation in `pydisort`.
-    See the Jupyter Notebook, especially section 3.7.2, for documentation, explanation and derivation.
+    See the Jupyter Notebook, especially section 3.7.3, for documentation, explanation and derivation.
 
     Arguments of _NT_corrections
     |            Variable            |       Type / Shape       |
@@ -169,7 +169,7 @@ def _NT_corrections(
             series.append((IMS_Leg_coeffs[boundaries], Nmu_pos * Nphi))
         series_values = _legendre_series(nu, series)
 
-        # TMS correction for the intensity (see section 3.7.2)
+        # TMS correction for the intensity (see section 3.7.3)
         mathscr_B_series = np.moveaxis(np.reshape(series_values[0], (NLayers, Nmu, Nphi)), 0, 1)
         NT_corrections = _TMS_correction(
             mu_pos, abs_mu_neg,
@@ -191,7 +191,7 @@ def _NT_corrections(
                 NT_corrections - mathscr_B_series[:, l, :] * np.exp(-scaled_tau / mu0)[None, :, None]
             ) * (scale_tau[l][None, :, None] / np.concatenate([mu_pos, -abs_mu_neg])[:, None, None])
 
-        # IMS correction for the intensity (see section 3.7.2); it applies only to downward directions
+        # IMS correction for the intensity (see section 3.7.3); it applies only to downward directions
         if Nmu_pos < Nmu:
             NT_corrections[Nmu_pos:, :, :] -= _IMS_correction(
                 abs_mu_neg,
@@ -301,7 +301,7 @@ def _legendre_series(x, series):
 
 def _TMS_mu_statics(M_inv_h, positive_hemisphere, scaled_thickness_arr, mu0, exp_scaled_tau_arr_with_0):
     """Precomputes, for one hemisphere of H `mu` values, the per-layer factors of the contributions
-    from other layers to the TMS correction (refer to section 3.7.2 of the Comprehensive Documentation),
+    from other layers to the TMS correction (refer to section 3.7.3 of the Comprehensive Documentation),
     which `_TMS_correction` accumulates across layers. The factors are independent of `tau` and `phi`,
     so `_NT_corrections` precomputes them at the quadrature nodes.
     `M_inv_h` are the reciprocals of the absolute `mu` values of the hemisphere;
@@ -363,7 +363,7 @@ def _TMS_correction(
     statics_neg=None,               # Optional precomputed `_TMS_mu_statics` for `abs_mu_neg` (multi-layer only)
 ):
     """TMS correction to the intensity at arbitrary `mu` evaluation points.
-    Refer to section 3.7.2 of the Comprehensive Documentation.
+    Refer to section 3.7.3 of the Comprehensive Documentation.
     Returns an ndarray of shape (Npos + Nneg, Ntau, Nphi) with the positive-hemisphere rows first.
     This function is private and should be called only through the closures that `_NT_corrections` creates.
 
@@ -589,11 +589,11 @@ def _IMS_correction(
     tau_arr_with_0,                 # Lower boundary of layers with 0 inserted in front
 ):
     """IMS correction to the intensity at arbitrary downward `mu` evaluation points.
-    Refer to section 3.7.2 of the Comprehensive Documentation.
+    Refer to section 3.7.3 of the Comprehensive Documentation.
     Returns an ndarray of shape (Nneg, Ntau, Nphi).
     This function is private and should be called only through the closures that `_NT_corrections` creates.
     The boundary statics are indexed k = 0, ..., NLayers where the k = 0 (top of atmosphere) set
-    equals the k = 1 set. Layers are 0-indexed, so layer `l` is layer l + 1 of section 3.7.2
+    equals the k = 1 set. Layers are 0-indexed, so layer `l` is layer l + 1 of section 3.7.3
     and its correction interpolates between the boundary sets k = l and k = l + 1.
 
     Arguments of _IMS_correction
@@ -677,7 +677,7 @@ def _IMS_correction(
 
     # The derivative (antiderivative) of the interpolated correction is the interpolated derivative (antiderivative)
     # plus (minus) the difference of the boundary correction functions of one order lower divided by the layer
-    # thickness (refer to section 3.7.2)
+    # thickness (refer to section 3.7.3)
     y_lo, y_lo_lower = (scalP_lo * kernel[:, :, None] for kernel in chi_kernels(scaled_mu0[l]))
     y_hi, y_hi_lower = (scalP_hi * kernel[:, :, None] for kernel in chi_kernels(scaled_mu0[l + 1]))
     return (
