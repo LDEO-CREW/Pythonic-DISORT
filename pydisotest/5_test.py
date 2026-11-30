@@ -2,10 +2,14 @@ import numpy as np
 import PythonicDISORT
 from PythonicDISORT.subroutines import _compare
 from math import pi
+import pytest
 
 # ======================================================================================================
 # Test Problem 5:  Cloud C.1 Scattering, Beam Source
 # ======================================================================================================
+# One layer with cloud C.1 scattering, a direct beam and a black surface. The results of Stamnes' DISORT
+# at the test points of `disotest.f90`, the top and bottom of the atmosphere and random test points are saved by
+# `5_test.ipynb`.
 
 Leg_coeffs_ALL = np.array([1,
                            2.544,  3.883,  4.568,  5.235,  5.887,  6.457,  7.177,  7.859,
@@ -44,157 +48,25 @@ Leg_coeffs_ALL = np.array([1,
                            0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001,
                            0.001, 0.001, 0.001, 0.001, 0.001])
 
-def test_5a():
+cases = {"5a": 1 - 1e-6, "5b": 0.9}  # omega_arr; 1 - 1e-6 is reduced from 1 (conservative scattering)
+tau_arr = 64
+NQuad = 48
+Leg_coeffs_all = Leg_coeffs_ALL / (2 * np.arange(Leg_coeffs_ALL.size) + 1)
+mu0 = 1
+I0 = pi
+phi0 = pi
+
+
+@pytest.mark.parametrize("case", cases)
+def test_5(case):
     print()
-    print("################################################ Test 5a ##################################################")
-    print()
-    ######################################### PYDISORT ARGUMENTS #######################################
-
-    tau_arr = 64
-    omega_arr = 1 - 1e-6 # Reduced from 1 because we have not implemented that special case
-    NQuad = 48
-    Leg_coeffs_all = Leg_coeffs_ALL / (2 * np.arange(300) + 1)
-    mu0 = 1
-    I0 = pi
-    phi0 = pi
-
-    # Optional (used)
-    f_arr = Leg_coeffs_all[NQuad]
-    NT_cor = True
-
-    # Optional (unused)
-    NLeg=None
-    NFourier=None
-    b_pos=0
-    b_neg=0
-    only_flux=False
-    BDRF_Fourier_modes=[]
-    s_poly_coeffs=np.array([[]])
-    use_banded_solver_NLayers=10
-
-    ####################################################################################################
-
-    # Call pydisort function
+    omega_arr = cases[case]
     mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        NQuad,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        f_arr=f_arr,
-        NT_cor=NT_cor,
+        tau_arr, omega_arr, NQuad, Leg_coeffs_all, mu0, I0, phi0, f_arr=Leg_coeffs_all[NQuad], NT_cor=True,
     )
-    
-    # mu_arr is arranged as it is for code efficiency and readability
-    # For presentation purposes we re-arrange mu_arr from smallest to largest
-    reorder_mu = np.argsort(mu_arr)
-    mu_arr_RO = mu_arr[reorder_mu]
-
-    # We may not want to compare intensities around the direct beam
-    # REVIEW (bug 1): this was 10 degrees, which hid the wrong sign of the IMS correction. With 0, test 5b
-    # compares the nodes next to the beam with Stamnes' DISORT and so guards the sign.
-    deg_around_beam_to_not_compare = 0
-    mu_to_compare = (
-        np.abs(np.arccos(np.abs(mu_arr_RO)) - np.arccos(mu0)) * 180 / pi
-        > deg_around_beam_to_not_compare
-    )
-    
-
-    
-    # Load results from version 4.0.99 of Stamnes' DISORT for comparison
-    results = np.load("Stamnes_results/5a_test.npz")
-    
-    # Perform the comparisons
-    (
-        diff_flux_up,
-        ratio_flux_up,
-        diff_flux_down_diffuse,
-        ratio_flux_down_diffuse,
-        diff_flux_down_direct,
-        ratio_flux_down_direct,
-        diff,
-        diff_ratio,
-    ) = _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down, u)
-    
-    assert np.max(ratio_flux_up[diff_flux_up > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_diffuse[diff_flux_down_diffuse > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_direct[diff_flux_down_direct > 1e-3], initial=0) < 1e-3
-    assert np.max(diff_ratio[diff > 1e-3], initial=0) < 1e-2
-    # --------------------------------------------------------------------------------------------------
-    
-    
-def test_5b():
-    print()
-    print("################################################ Test 5b ##################################################")
-    print()
-    ######################################### PYDISORT ARGUMENTS #######################################
-
-    tau_arr = 64
-    omega_arr = 0.9
-    NQuad = 48
-    Leg_coeffs_all = Leg_coeffs_ALL / (2 * np.arange(300) + 1)
-    mu0 = 1
-    I0 = pi
-    phi0 = pi
-
-    # Optional (used)
-    f_arr = Leg_coeffs_all[NQuad]
-    NT_cor = True
-
-    # Optional (unused)
-    NLeg=None
-    NFourier=None
-    b_pos=0
-    b_neg=0
-    only_flux=False
-    BDRF_Fourier_modes=[]
-    s_poly_coeffs=np.array([[]])
-    use_banded_solver_NLayers=10
-
-    ####################################################################################################
-
-    # Call pydisort function
-    mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        NQuad,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        f_arr=f_arr,
-        NT_cor=NT_cor,
-    )
-    
-    # mu_arr is arranged as it is for code efficiency and readability
-    # For presentation purposes we re-arrange mu_arr from smallest to largest
-    reorder_mu = np.argsort(mu_arr)
-    mu_arr_RO = mu_arr[reorder_mu]
-
-    # We may not want to compare intensities around the direct beam
-    # REVIEW (bug 1): this was 10 degrees, which hid the wrong sign of the IMS correction. With 0, test 5b
-    # compares the nodes next to the beam with Stamnes' DISORT and so guards the sign.
-    deg_around_beam_to_not_compare = 0
-    mu_to_compare = (
-        np.abs(np.arccos(np.abs(mu_arr_RO)) - np.arccos(mu0)) * 180 / pi
-        > deg_around_beam_to_not_compare
-    )
-    
-
-    
-    # Load results from version 4.0.99 of Stamnes' DISORT for comparison
-    results = np.load("Stamnes_results/5b_test.npz")
-    
-    # Perform the comparisons
-    (
-        diff_flux_up,
-        ratio_flux_up,
-        diff_flux_down_diffuse,
-        ratio_flux_down_diffuse,
-        diff_flux_down_direct,
-        ratio_flux_down_direct,
-        diff,
-        diff_ratio,
-    ) = _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down, u)
-    
-    assert np.max(ratio_flux_up[diff_flux_up > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_diffuse[diff_flux_down_diffuse > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_direct[diff_flux_down_direct > 1e-3], initial=0) < 1e-3
-    assert np.max(diff_ratio[diff > 1e-3], initial=0) < 1e-2
-    # --------------------------------------------------------------------------------------------------    
+    u_at_mu = PythonicDISORT.pydisort(
+        tau_arr, omega_arr, NQuad, Leg_coeffs_all, mu0, I0, phi0, f_arr=Leg_coeffs_all[NQuad], NT_cor=True, interpolate_mu=True,
+    )[-1]
+    results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
+    diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+    assert max(diffs.values()) <= 1

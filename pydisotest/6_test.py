@@ -1,12 +1,27 @@
 import numpy as np
-import scipy as sc
 import PythonicDISORT
-from PythonicDISORT.subroutines import _compare
+from PythonicDISORT.subroutines import (
+    _compare, blackbody_contrib_to_BCs, cache_BDRF_Fourier_modes, generate_emissivity_from_BDRF, generate_s_poly_coeffs,
+)
 from math import pi
+import pytest
 
 # ===========================================================================================================
 # Test Problem 6:  No Scattering, Increasingly Complex Sources (relevant for modeling longwave radiation)
 # ===========================================================================================================
+# One layer without scattering. 6b to 6d are compared against the results of Stamnes' DISORT at the test points
+# of `disotest.f90` (6d: and the hot spot of the Hapke BDRF), the top and bottom of the atmosphere and random test
+# points, which `6_test.ipynb` saves; 6e to 6h against the fluxes, their tau-derivative and the intensities in
+# `DISOTESTAUX.f` (the results that precede version 3 of Stamnes' DISORT, see `6_test.ipynb`).
+
+NQuad = 16
+Leg_coeffs_all = np.zeros(NQuad + 1)
+mu0 = 0.5
+I0 = 200
+phi0 = 0
+WVNMLO = 0
+WVNMHI = 50000
+
 
 def Hapke(mu, neg_mup, dphi, B0, HH, W):
     cos_alpha = (mu[:, None] * neg_mup[None, :] - np.sqrt(1 - mu**2)[:, None] * np.sqrt(
@@ -23,606 +38,52 @@ def Hapke(mu, neg_mup, dphi, B0, HH, W):
 
     return W / 4 / (mu[:, None] + neg_mup[None, :]) * ((1 + B) * P + H0 * H - 1)
 
-def test_6b():
-    print()
-    print("################################################ Test 6b ##################################################")
-    print()
-    ######################################### PYDISORT ARGUMENTS #######################################
 
-    tau_arr = 1  # One layer of thickness 1 (medium-thick atmosphere)
-    omega_arr = 0  # No scattering
-    NQuad = 16  # 16 streams (8 quadrature nodes for each hemisphere)
-    Leg_coeffs_all = np.zeros(17)
-    mu0 = 0.5  # Cosine of solar zenith angle (low, glancing angle)
-    I0 = 200  # Intensity of direct beam
-    phi0 = 0  # Azimuthal angle of direct beam
-
-    # Optional (used)
-
-    # Optional (unused)
-    NLeg = None
-    NFourier = None
-    b_pos = 0
-    b_neg = 0
-    only_flux = False
-    f_arr = 0
-    NT_cor = False
-    BDRF_Fourier_modes = []
-    s_poly_coeffs=np.array([[]])
-    use_banded_solver_NLayers = 10
-
-    ####################################################################################################
-
-    # Call pydisort function
-    mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        NQuad,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
+B0, HH, W = 1, 0.06, 0.6
+# The first 512 Fourier modes by the trapezoidal rule over 2048 relative azimuths: the first NQuad are solved for and the
+# others singly reflect the direct beam, which the hot spot of the Hapke BDRF requires (REVIEW 2026-11-30: were the
+# first NQuad modes, by adaptive quadrature)
+dphi = 2 * pi * np.arange(2048) / 2048
+Hapke_BDRF_Fourier_modes = cache_BDRF_Fourier_modes(NQuad // 2, [
+    lambda mu, neg_mup, m=m: 2 / (1 + (m == 0)) * np.mean(
+        Hapke(mu, neg_mup, dphi[:, None, None], B0, HH, W) * np.cos(m * dphi)[:, None, None], axis=0
     )
-    
-    # Reorder mu_arr from smallest to largest
-    reorder_mu = np.argsort(mu_arr)
-    mu_arr_RO = mu_arr[reorder_mu]
+    for m in range(512)
+], mu0=mu0)
+# The emissivity of the surface is consistent with the BDRF in accordance with Kirchoff's law of thermal radiation
+b_pos = generate_emissivity_from_BDRF(NQuad // 2, Hapke_BDRF_Fourier_modes[0]) * blackbody_contrib_to_BCs(300, WVNMLO, WVNMHI)
+b_neg = blackbody_contrib_to_BCs(250, WVNMLO, WVNMHI) + 100 / pi  # Emissivity 1
+TEMPER = np.array([250, 300])
 
-    # We may not want to compare intensities around the direct beam
-    deg_around_beam_to_not_compare = 0
-    mu_to_compare = (
-        np.abs(np.arccos(np.abs(mu_arr_RO)) - np.arccos(mu0)) * 180 / pi
-        > deg_around_beam_to_not_compare
-    )
-    mu_test_arr_RO = mu_arr_RO[mu_to_compare]
+cases = {  # tau_arr and the other optional arguments of pydisort
+    "6b": (1, {}),
+    "6c": (1, dict(BDRF_Fourier_modes=[0.5])),
+    "6d": (1, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes)),
+    "6e": (1, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes, b_pos=b_pos)),
+    "6f": (1, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes, b_pos=b_pos, b_neg=b_neg)),
+    "6g": (1, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes, b_pos=b_pos, b_neg=b_neg,
+                   s_poly_coeffs=generate_s_poly_coeffs(1, TEMPER, WVNMLO, WVNMHI))),
+    "6h": (10, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes, b_pos=b_pos, b_neg=b_neg,
+                    s_poly_coeffs=generate_s_poly_coeffs(10, TEMPER, WVNMLO, WVNMHI))),
+}
 
-    
-    # Load results from version 4.0.99 of Stamnes' DISORT for comparison
-    results = np.load("Stamnes_results/6b_test.npz")
-    
-    # Perform the comparisons
-    (
-        diff_flux_up,
-        ratio_flux_up,
-        diff_flux_down_diffuse,
-        ratio_flux_down_diffuse,
-        diff_flux_down_direct,
-        ratio_flux_down_direct,
-        diff,
-        diff_ratio,
-    ) = _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down, u)
-    
-    assert np.max(ratio_flux_up[diff_flux_up > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_diffuse[diff_flux_down_diffuse > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_direct[diff_flux_down_direct > 1e-3], initial=0) < 1e-3
-    assert np.max(diff_ratio[diff > 1e-3], initial=0) < 1e-2
-    # --------------------------------------------------------------------------------------------------
-    
-    
-def test_6c():
+
+@pytest.mark.parametrize("case", cases)
+def test_6(case):
     print()
-    print("################################################ Test 6c ##################################################")
-    print()
-    ######################################### PYDISORT ARGUMENTS #######################################
-
-    tau_arr = 1  # One layer of thickness 1 (medium-thick atmosphere)
-    omega_arr = 0  # No scattering
-    NQuad = 16  # 16 streams (8 quadrature nodes for each hemisphere)
-    Leg_coeffs_all = np.zeros(17)
-    mu0 = 0.5  # Cosine of solar zenith angle (low, glancing angle)
-    I0 = 200  # Intensity of direct beam
-    phi0 = 0  # Azimuthal angle of direct beam
-
-    # Optional (used)
-    omega_s = 0.5
-    BDRF_Fourier_modes = [lambda mu, neg_mup: np.full((len(mu), len(neg_mup)), omega_s)]
-
-    # Optional (unused)
-    NLeg = None
-    NFourier = None
-    b_pos = 0
-    b_neg = 0
-    only_flux = False
-    f_arr = 0
-    NT_cor = False
-    s_poly_coeffs=np.array([[]])
-    use_banded_solver_NLayers = 10
-
-    ####################################################################################################
-
-    # Call pydisort function
-    mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        NQuad,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
-    )
-    
-    # Reorder mu_arr from smallest to largest
-    reorder_mu = np.argsort(mu_arr)
-    mu_arr_RO = mu_arr[reorder_mu]
-
-    # We may not want to compare intensities around the direct beam
-    deg_around_beam_to_not_compare = 0
-    mu_to_compare = (
-        np.abs(np.arccos(np.abs(mu_arr_RO)) - np.arccos(mu0)) * 180 / pi
-        > deg_around_beam_to_not_compare
-    )
-    mu_test_arr_RO = mu_arr_RO[mu_to_compare]
-
-    
-    # Load results from version 4.0.99 of Stamnes' DISORT for comparison
-    results = np.load("Stamnes_results/6c_test.npz")
-    
-    # Perform the comparisons
-    (
-        diff_flux_up,
-        ratio_flux_up,
-        diff_flux_down_diffuse,
-        ratio_flux_down_diffuse,
-        diff_flux_down_direct,
-        ratio_flux_down_direct,
-        diff,
-        diff_ratio,
-    ) = _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down, u)
-    
-    assert np.max(ratio_flux_up[diff_flux_up > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_diffuse[diff_flux_down_diffuse > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_direct[diff_flux_down_direct > 1e-3], initial=0) < 1e-3
-    assert np.max(diff_ratio[diff > 1e-3], initial=0) < 1e-2
-    # --------------------------------------------------------------------------------------------------
-    
-    
-
-def test_6d():
-    print()
-    print("################################################ Test 6d ##################################################")
-    print()
-        
-    ######################################### PYDISORT ARGUMENTS #######################################
-
-    tau_arr = 1  # One layer of thickness 1 (medium-thick atmosphere)
-    omega_arr = 0  # No scattering
-    NQuad = 16  # 16 streams (8 quadrature nodes for each hemisphere)
-    Leg_coeffs_all = np.zeros(17)
-    mu0 = 0.5  # Cosine of solar zenith angle (low, glancing angle)
-    I0 = 200  # Intensity of direct beam
-    phi0 = 0  # Azimuthal angle of direct beam
-
-    # Optional (used)
-    B0, HH, W = 1, 0.06, 0.6
-    BDRF_Fourier_modes = [
-        lambda mu, neg_mup, m=m: (sc.integrate.quad_vec(
-            lambda dphi: Hapke(mu, neg_mup, dphi, B0, HH, W) * np.cos(m * dphi),
-            0,
-            2 * pi,
-        )[0] / ((1 + (m == 0)) * pi))
-        for m in range(NQuad)
-    ]
-    only_flux = True
-
-    # Optional (unused)
-    NLeg = None
-    NFourier = None
-    b_pos = 0
-    b_neg = 0
-    f_arr = 0
-    NT_cor = False
-    s_poly_coeffs = np.array([[]])
-    use_banded_solver_NLayers = 10
-
-    ####################################################################################################
-
-
-    # Call pydisort function
-    mu_arr, flux_up, flux_down, u0 = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        NQuad,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
-        only_flux=only_flux,
-    )
-    
-    # Reorder mu_arr from smallest to largest
-    reorder_mu = np.argsort(mu_arr)
-    mu_arr_RO = mu_arr[reorder_mu]
-
-    # We may not want to compare intensities around the direct beam
-    deg_around_beam_to_not_compare = 0
-    mu_to_compare = (
-        np.abs(np.arccos(np.abs(mu_arr_RO)) - np.arccos(mu0)) * 180 / pi
-        > deg_around_beam_to_not_compare
-    )
-    mu_test_arr_RO = mu_arr_RO[mu_to_compare]
-
-    
-    # Load results from version 4.0.99 of Stamnes' DISORT for comparison
-    results = np.load("Stamnes_results/6d_test.npz")
-    
-    # Perform the comparisons
-    (
-        diff_flux_up,
-        ratio_flux_up,
-        diff_flux_down_diffuse,
-        ratio_flux_down_diffuse,
-        diff_flux_down_direct,
-        ratio_flux_down_direct,
-    ) = _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down)
-    
-    assert np.max(ratio_flux_up[diff_flux_up > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_diffuse[diff_flux_down_diffuse > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_direct[diff_flux_down_direct > 1e-3], initial=0) < 1e-3
-    # --------------------------------------------------------------------------------------------------
-
-
-from PythonicDISORT.subroutines import generate_emissivity_from_BDRF
-from PythonicDISORT.subroutines import blackbody_contrib_to_BCs
-from PythonicDISORT.subroutines import generate_s_poly_coeffs
-
-def test_6e():
-    print()
-    print("################################################ Test 6e ##################################################")
-    print()
-        
-    ######################################### PYDISORT ARGUMENTS #######################################
-
-    tau_arr = 1  # One layer of thickness 1 (medium-thick atmosphere)
-    omega_arr = 0  # No scattering
-    NQuad = 16  # 16 streams (8 quadrature nodes for each hemisphere)
-    Leg_coeffs_all = np.zeros(17)
-    mu0 = 0.5  # Cosine of solar zenith angle (low, glancing angle)
-    I0 = 200  # Intensity of direct beam
-    phi0 = 0  # Azimuthal angle of direct beam
-
-    # Optional (used)
-    B0, HH, W = 1, 0.06, 0.6
-    BDRF_Fourier_modes = [
-        lambda mu, neg_mup, m=m: (sc.integrate.quad_vec(
-            lambda dphi: Hapke(mu, neg_mup, dphi, B0, HH, W) * np.cos(m * dphi),
-            0,
-            2 * pi,
-        )[0] / ((1 + (m == 0)) * pi))
-        for m in range(NQuad)
-    ]
-
-    BTEMP = 300
-    WVNMLO = 0
-    WVNMHI = 50000
-    # The emissivity of the surface should be consistent with the BDRF 
-    # in accordance with Kirchoff's law of thermal radiation
-    emissivity = generate_emissivity_from_BDRF(NQuad // 2, BDRF_Fourier_modes[0])
-    b_pos = emissivity * blackbody_contrib_to_BCs(BTEMP, WVNMLO, WVNMHI)
-    only_flux = True
-
-    # Optional (unused)
-    NLeg = None
-    NFourier = None
-    b_neg = 0
-    f_arr = 0
-    NT_cor = False
-    s_poly_coeffs = np.array([[]])
-    use_banded_solver_NLayers = 10
-
-    ####################################################################################################
-
-
-    # Call pydisort function
-    mu_arr, flux_up, flux_down, u0 = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        NQuad,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        b_pos=b_pos,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
-        only_flux=only_flux,
-    )
-    
-    # Reorder mu_arr from smallest to largest
-    reorder_mu = np.argsort(mu_arr)
-    mu_arr_RO = mu_arr[reorder_mu]
-
-    # We may not want to compare intensities around the direct beam
-    deg_around_beam_to_not_compare = 0
-    mu_to_compare = (
-        np.abs(np.arccos(np.abs(mu_arr_RO)) - np.arccos(mu0)) * 180 / pi
-        > deg_around_beam_to_not_compare
-    )
-    mu_test_arr_RO = mu_arr_RO[mu_to_compare]
-
-    
-    # Load results from version 4.0.99 of Stamnes' DISORT for comparison
-    results = np.load("Stamnes_results/6e_test.npz")
-    
-    # Perform the comparisons
-    (
-        diff_flux_up,
-        ratio_flux_up,
-        diff_flux_down_diffuse,
-        ratio_flux_down_diffuse,
-        diff_flux_down_direct,
-        ratio_flux_down_direct,
-    ) = _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down)
-    
-    assert np.max(ratio_flux_up[diff_flux_up > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_diffuse[diff_flux_down_diffuse > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_direct[diff_flux_down_direct > 1e-3], initial=0) < 1e-3
-    # --------------------------------------------------------------------------------------------------
-    
-    
-def test_6f():
-    print()
-    print("################################################ Test 6f ##################################################")
-    print()
-        
-    ######################################### PYDISORT ARGUMENTS #######################################
-
-    tau_arr = 1  # One layer of thickness 1 (medium-thick atmosphere)
-    omega_arr = 0  # No scattering
-    NQuad = 16  # 16 streams (8 quadrature nodes for each hemisphere)
-    Leg_coeffs_all = np.zeros(17)
-    mu0 = 0.5  # Cosine of solar zenith angle (low, glancing angle)
-    I0 = 200  # Intensity of direct beam
-    phi0 = 0  # Azimuthal angle of direct beam
-
-    # Optional (used)
-    B0, HH, W = 1, 0.06, 0.6
-    BDRF_Fourier_modes = [
-        lambda mu, neg_mup, m=m: (sc.integrate.quad_vec(
-            lambda dphi: Hapke(mu, neg_mup, dphi, B0, HH, W) * np.cos(m * dphi),
-            0,
-            2 * pi,
-        )[0] / ((1 + (m == 0)) * pi))
-        for m in range(NQuad)
-    ]
-
-    BTEMP = 300
-    TTEMP = 250
-    WVNMLO = 0
-    WVNMHI = 50000
-    # The emissivity of the surface should be consistent with the BDRF 
-    # in accordance with Kirchoff's law of thermal radiation
-    emissivity = generate_emissivity_from_BDRF(NQuad // 2, BDRF_Fourier_modes[0])
-    b_pos = emissivity * blackbody_contrib_to_BCs(BTEMP, WVNMLO, WVNMHI) 
-    b_neg = blackbody_contrib_to_BCs(TTEMP, WVNMLO, WVNMHI) + 100 / pi # Emissivity 1
-    only_flux = True
-
-    # Optional (unused)
-    NLeg = None
-    NFourier = None
-    f_arr = 0
-    NT_cor = False
-    s_poly_coeffs = np.array([[]])
-    use_banded_solver_NLayers = 10
-
-    ####################################################################################################
-
-
-    # Call pydisort function
-    mu_arr, flux_up, flux_down, u0 = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        NQuad,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        b_pos=b_pos,
-        b_neg=b_neg,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
-        only_flux=only_flux,
-    )
-    
-    # Reorder mu_arr from smallest to largest
-    reorder_mu = np.argsort(mu_arr)
-    mu_arr_RO = mu_arr[reorder_mu]
-
-    # We may not want to compare intensities around the direct beam
-    deg_around_beam_to_not_compare = 0
-    mu_to_compare = (
-        np.abs(np.arccos(np.abs(mu_arr_RO)) - np.arccos(mu0)) * 180 / pi
-        > deg_around_beam_to_not_compare
-    )
-    mu_test_arr_RO = mu_arr_RO[mu_to_compare]
-
-    
-    # Load results from version 4.0.99 of Stamnes' DISORT for comparison
-    results = np.load("Stamnes_results/6f_test.npz")
-    
-    # Perform the comparisons
-    (
-        diff_flux_up,
-        ratio_flux_up,
-        diff_flux_down_diffuse,
-        ratio_flux_down_diffuse,
-        diff_flux_down_direct,
-        ratio_flux_down_direct,
-    ) = _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down)
-    
-    assert np.max(ratio_flux_up[diff_flux_up > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_diffuse[diff_flux_down_diffuse > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_direct[diff_flux_down_direct > 1e-3], initial=0) < 1e-3
-    # --------------------------------------------------------------------------------------------------
-    
-    
-def test_6g():
-    print()
-    print("################################################ Test 6g ##################################################")
-    print()
-        
-    ######################################### PYDISORT ARGUMENTS #######################################
-
-    tau_arr = 1  # One layer of thickness 1 (medium-thick atmosphere)
-    omega_arr = 0  # No scattering
-    NQuad = 16  # 16 streams (8 quadrature nodes for each hemisphere)
-    Leg_coeffs_all = np.zeros(17)
-    mu0 = 0.5  # Cosine of solar zenith angle (low, glancing angle)
-    I0 = 200  # Intensity of direct beam
-    phi0 = 0  # Azimuthal angle of direct beam
-
-    # Optional (used)
-    B0, HH, W = 1, 0.06, 0.6
-    BDRF_Fourier_modes = [
-        lambda mu, neg_mup, m=m: (sc.integrate.quad_vec(
-            lambda dphi: Hapke(mu, neg_mup, dphi, B0, HH, W) * np.cos(m * dphi),
-            0,
-            2 * pi,
-        )[0] / ((1 + (m == 0)) * pi))
-        for m in range(NQuad)
-    ]
-
-    BTEMP = 300
-    TTEMP = 250
-    TEMPER = np.array([250, 300])
-    WVNMLO = 0
-    WVNMHI = 50000
-    # The emissivity of the surface should be consistent with the BDRF 
-    # in accordance with Kirchoff's law of thermal radiation
-    emissivity = generate_emissivity_from_BDRF(NQuad // 2, BDRF_Fourier_modes[0])
-    b_pos = emissivity * blackbody_contrib_to_BCs(BTEMP, WVNMLO, WVNMHI) 
-    b_neg = blackbody_contrib_to_BCs(TTEMP, WVNMLO, WVNMHI) + 100 / pi # Emissivity 1
-    s_poly_coeffs = generate_s_poly_coeffs(tau_arr, TEMPER, WVNMLO, WVNMHI) # Emissivity 1
-    only_flux = True
-
-    # Optional (unused)
-    NLeg = None
-    NFourier = None
-    f_arr = 0
-    NT_cor = False
-    use_banded_solver_NLayers = 10
-
-    ####################################################################################################
-
-
-    # Call pydisort function
-    mu_arr, flux_up, flux_down, u0 = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        NQuad,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        b_pos=b_pos,
-        b_neg=b_neg,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
-        s_poly_coeffs=s_poly_coeffs,
-        only_flux=only_flux,
-    )
-    
-    # Reorder mu_arr from smallest to largest
-    reorder_mu = np.argsort(mu_arr)
-    mu_arr_RO = mu_arr[reorder_mu]
-
-    # We may not want to compare intensities around the direct beam
-    deg_around_beam_to_not_compare = 0
-    mu_to_compare = (
-        np.abs(np.arccos(np.abs(mu_arr_RO)) - np.arccos(mu0)) * 180 / pi
-        > deg_around_beam_to_not_compare
-    )
-    mu_test_arr_RO = mu_arr_RO[mu_to_compare]
-
-    
-    # Load results from version 4.0.99 of Stamnes' DISORT for comparison
-    results = np.load("Stamnes_results/6g_test.npz")
-    
-    # Perform the comparisons
-    (
-        diff_flux_up,
-        ratio_flux_up,
-        diff_flux_down_diffuse,
-        ratio_flux_down_diffuse,
-        diff_flux_down_direct,
-        ratio_flux_down_direct,
-    ) = _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down)
-    
-    assert np.max(ratio_flux_up[diff_flux_up > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_diffuse[diff_flux_down_diffuse > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_direct[diff_flux_down_direct > 1e-3], initial=0) < 1e-3
-    # --------------------------------------------------------------------------------------------------
-    
-    
-def test_6h():
-    print()
-    print("################################################ Test 6g ##################################################")
-    print()
-        
-    ######################################### PYDISORT ARGUMENTS #######################################
-
-    tau_arr = 10  # One layer of thickness 1 (thick atmosphere)
-    omega_arr = 0  # No scattering
-    NQuad = 16  # 16 streams (8 quadrature nodes for each hemisphere)
-    Leg_coeffs_all = np.zeros(17)
-    mu0 = 0.5  # Cosine of solar zenith angle (low, glancing angle)
-    I0 = 200  # Intensity of direct beam
-    phi0 = 0  # Azimuthal angle of direct beam
-
-    # Optional (used)
-    B0, HH, W = 1, 0.06, 0.6
-    BDRF_Fourier_modes = [
-        lambda mu, neg_mup, m=m: (sc.integrate.quad_vec(
-            lambda dphi: Hapke(mu, neg_mup, dphi, B0, HH, W) * np.cos(m * dphi),
-            0,
-            2 * pi,
-        )[0] / ((1 + (m == 0)) * pi))
-        for m in range(NQuad)
-    ]
-
-    BTEMP = 300
-    TTEMP = 250
-    TEMPER = np.array([250, 300])
-    WVNMLO = 0
-    WVNMHI = 50000
-    # The emissivity of the surface should be consistent with the BDRF 
-    # in accordance with Kirchoff's law of thermal radiation
-    emissivity = generate_emissivity_from_BDRF(NQuad // 2, BDRF_Fourier_modes[0])
-    b_pos = emissivity * blackbody_contrib_to_BCs(BTEMP, WVNMLO, WVNMHI) 
-    b_neg = blackbody_contrib_to_BCs(TTEMP, WVNMLO, WVNMHI) + 100 / pi # Emissivity 1
-    s_poly_coeffs = generate_s_poly_coeffs(tau_arr, TEMPER, WVNMLO, WVNMHI) # Emissivity 1
-    only_flux = True
-
-    # Optional (unused)
-    NLeg = None
-    NFourier = None
-    f_arr = 0
-    NT_cor = False
-    use_banded_solver_NLayers = 10
-
-    ####################################################################################################
-
-
-    # Call pydisort function
-    mu_arr, flux_up, flux_down, u0 = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        NQuad,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        b_pos=b_pos,
-        b_neg=b_neg,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
-        s_poly_coeffs=s_poly_coeffs,
-        only_flux=only_flux,
-    )
-    
-    # Reorder mu_arr from smallest to largest
-    reorder_mu = np.argsort(mu_arr)
-    mu_arr_RO = mu_arr[reorder_mu]
-
-    # We may not want to compare intensities around the direct beam
-    deg_around_beam_to_not_compare = 0
-    mu_to_compare = (
-        np.abs(np.arccos(np.abs(mu_arr_RO)) - np.arccos(mu0)) * 180 / pi
-        > deg_around_beam_to_not_compare
-    )
-    mu_test_arr_RO = mu_arr_RO[mu_to_compare]
-
-    
-    # Load results from version 4.0.99 of Stamnes' DISORT for comparison
-    results = np.load("Stamnes_results/6h_test.npz")
-    
-    # Perform the comparisons
-    (
-        diff_flux_up,
-        ratio_flux_up,
-        diff_flux_down_diffuse,
-        ratio_flux_down_diffuse,
-        diff_flux_down_direct,
-        ratio_flux_down_direct,
-    ) = _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down)
-    
-    assert np.max(ratio_flux_up[diff_flux_up > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_diffuse[diff_flux_down_diffuse > 1e-3], initial=0) < 1e-3
-    assert np.max(ratio_flux_down_direct[diff_flux_down_direct > 1e-3], initial=0) < 1e-3
-    # --------------------------------------------------------------------------------------------------
+    tau_arr, kwargs = cases[case]
+    results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
+    if case in ("6b", "6c", "6d"):
+        mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+            tau_arr, 0, NQuad, Leg_coeffs_all, mu0, I0, phi0, **kwargs,
+        )
+        u_at_mu = PythonicDISORT.pydisort(
+            tau_arr, 0, NQuad, Leg_coeffs_all, mu0, I0, phi0, **kwargs, interpolate_mu=True,
+        )[-1]
+        diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+    else:  # Against DISOTESTAUX.f
+        mu_arr, flux_up, flux_down, u0, u_at_mu = PythonicDISORT.pydisort(
+            tau_arr, 0, NQuad, Leg_coeffs_all, mu0, I0, phi0, **kwargs, interpolate_mu=True,
+        )
+        diffs = _compare(results, mu_arr, flux_up, flux_down, None, u_at_mu)
+    assert max(diffs.values()) <= 1

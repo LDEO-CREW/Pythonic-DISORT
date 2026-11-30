@@ -25,7 +25,7 @@ def pydisort(
     use_banded_solver_NLayers=10,
     cache_asso_leg=None,
     interpolate_mu=False,
-    radii_arr=None,
+    radii_arr=np.array([]),
 ):
     """Solves the 1D RTE for the fluxes, and optionally intensity,
     of a multi-layer atmosphere with the specified optical properties, boundary conditions
@@ -57,19 +57,22 @@ def pydisort(
         Intensity of the incident beam.
     phi0 : float
         Azimuthal angle of the incident beam.
+        It is also the azimuthal angle about which the Fourier modes of ``b_pos`` and ``b_neg`` are defined,
+        even if there is no beam.
     NLeg : optional, int
         Number of phase function Legendre coefficients
         to use in the pre-correction solver.
     NFourier : optional, int
         Number of Fourier modes to use to construct the intensity function.
-    b_pos : optional, 2darray or float
-        Dirichlet condition at the bottom boundary for the upward direction.
-        Each column pertains to a Fourier mode (ascending order).
-    b_neg : optional, 2darray or float
+        Ignored (set to 1) if ``only_flux=True``.
+    b_pos : optional, 2darray, array or float
+        Dirichlet condition at the bottom boundary for the upward direction;
+        with a BDRF, the surface reflection is added to it.
+    b_neg : optional, 2darray, array or float
         Dirichlet condition at the top boundary for the downward direction.
-        Each column pertains to a Fourier mode (ascending order).
     only_flux : optional, bool
-        Do NOT compute the intensity function?
+        If ``True``, only the zeroth Fourier mode is solved for (``NFourier`` is set to 1)
+        and ``u`` is not returned.
     f_arr : optional, array or float
         Fractional scattering into peak for each atmospheric layer.
         Each row pertains to an atmospheric layer (from top to bottom).
@@ -79,11 +82,14 @@ def pydisort(
         Perform Nakajima-Tanaka intensity corrections?
         The corrections are applied at the quadrature points or, if ``interpolate_mu=True``,
         directly at the ``mu`` values that are passed to ``u``. 
-        Following Stamnes' DISORT, the corrections are not performed
-        if pseudo-spherical correction is applied (see ``radii_arr``).
+        If pseudo-spherical correction is applied (see ``radii_arr``),
+        then the IMS correction will be excluded.
     BDRF_Fourier_modes : optional, list of functions
         BDRF Fourier modes, each a float, or a function with arguments ``mu, -mu_p`` of type array
         which output has the same dimensions as the outer product of the two arrays.
+        The modes beyond the first ``NFourier`` are not solved for, but the direct beam which they singly reflect
+        is added to the upward intensity; for a sharp BDRF (e.g. with a hot spot) pass more modes than ``NFourier``.
+        REVIEW (2026-11-30): the last sentence is new.
     s_poly_coeffs : optional, array
         Polynomial coefficients of isotropic internal sources.
         Each row pertains to an atmospheric layer (from top to bottom).
@@ -107,12 +113,10 @@ def pydisort(
     interpolate_mu : optional, bool
         If ``True``, the intensity functions ``u0`` and ``u`` take ``mu`` (cosine of polar angle) as their
         first argument and return the intensity at those ``mu`` values rather than at the quadrature nodes.
+        Values with ``|mu| < 1e-8`` are evaluated at ``|mu| = 1e-8`` (``mu = 0`` at ``-1e-8``), with a warning.
     radii_arr : optional, array
         Distance of each layer boundary from the centre of the planet, from the top boundary to the
-        bottom boundary (``NLayers + 1`` values) in any unit of length. 
-        If provided, pseudo-spherical correction is applied, 
-        though the diffuse radiation is still treated as plane-parallel.
-        Mutually exclusive with NT corrections.
+        bottom boundary (``NLayers + 1`` values), in any unit of length for pseudo-spherical correction.
 
     Returns
     -------
@@ -145,15 +149,16 @@ def pydisort(
         to switch to the derivative or an antiderivative of this function with respect to ``tau``.
         Carries ``tau_arr`` as an attribute.
     u(tau, phi) or u(mu, tau, phi) : function, optional
+        Not returned if ``only_flux=True``.
         Intensity function with arguments ``(tau, phi)`` each of type array or float
         or, if ``interpolate_mu=True``, with arguments ``(mu, tau, phi)`` each of type array or float.
         Returns an ndarray with axes corresponding to variation with ``mu, tau, phi`` respectively,
         where ``mu`` are the quadrature nodes ``mu_arr`` unless ``interpolate_mu=True``.
         Pass ``tau_derivative_order = 1`` or ``-1`` (defaults to ``0``)
         to switch to the derivative or an antiderivative of this function with respect to ``tau``.
-        Pass ``return_Fourier_error = True`` (defaults to ``False``) to return the
+        Pass ``return_Fourier_error = True`` (defaults to ``False``) to also return the
         Cauchy / Fourier convergence evaluation (type: float) for the last Fourier term,
-        over the points at which the intensity is evaluated.
+        over the points at which the intensity is evaluated, i.e. to return the tuple ``(intensity, error)``.
         Carries ``tau_arr`` as an attribute.
     """
 
@@ -185,7 +190,6 @@ def pydisort(
     Notable internal variables of pydisort
     |          Variable            |     Type / Shape     |
     | ---------------------------- | -------------------- |
-    | `rescale_factor`             | scalar               |
     | `thickness_arr`              | `NLayers`            |
     | `weighted_Leg_coeffs_all`    | `NLayers x NLeg_all` |
     | `Leg_coeffs`                 | `NLayers x NLeg`     |
@@ -210,8 +214,11 @@ def pydisort(
     tau_arr = np.atleast_1d(tau_arr).copy()
     omega_arr = np.atleast_1d(omega_arr).copy()
     Leg_coeffs_all = np.atleast_2d(Leg_coeffs_all).copy()
-    s_poly_coeffs = np.atleast_2d(s_poly_coeffs)
     f_arr = np.atleast_1d(f_arr).copy()
+    b_pos = np.array(b_pos)  # This copies `b_pos`
+    b_neg = np.array(b_neg)  # This copies `b_neg`
+    s_poly_coeffs = np.atleast_2d(s_poly_coeffs)
+    radii_arr = np.atleast_1d(radii_arr)
     # --------------------------------------------------------------------------------------------------------------------------
     
     # Setup
@@ -230,8 +237,8 @@ def pydisort(
         Nscoeffs = 0
     else:
         Nscoeffs = np.shape(s_poly_coeffs)[1]
-    NLayers = len(tau_arr)
-    if len(f_arr) == 1 and NLayers > 1:
+    NLayers = tau_arr.size
+    if f_arr.size == 1 and NLayers > 1:
         f_arr = np.full(NLayers, f_arr[0]) # Broadcast scalar `f_arr` to all layers
     b_pos_is_scalar = False
     b_neg_is_scalar = False
@@ -264,9 +271,9 @@ def pydisort(
     # Ensure that the first dimension of the following inputs corresponds to the number of layers
     if not np.shape(Leg_coeffs_all)[0] == NLayers:
         raise ValueError("The zeroth dimension of the shape of `Leg_coeffs_all` does not match the number of layers which is deduced from the length of `tau_arr`.")
-    if not len(omega_arr) == NLayers:
+    if not omega_arr.size == NLayers:
         raise ValueError("The zeroth dimension of the shape of `omega_arr` does not match the number of layers which is deduced from the length of `tau_arr`.")
-    if np.any(f_arr != 0) and not len(f_arr) == NLayers:
+    if np.any(f_arr != 0) and not f_arr.size == NLayers:
         raise ValueError("The length of `f_arr` does not match the number of layers which is deduced from the length of `tau_arr`.")
     if there_is_iso_source and not np.shape(s_poly_coeffs)[0] == NLayers:
         raise ValueError("The zeroth dimension of the shape of `s_poly_coeffs` does not match the number of layers which is deduced from the length of `tau_arr`.")
@@ -296,18 +303,19 @@ def pydisort(
     if there_is_beam_source:
         if not (0 < mu0 and mu0 <= 1):
             raise ValueError("The cosine of the polar angle of the incident beam must be between 0 and 1, excluding 0.")
-        if not (0 <= phi0 and phi0 < 2 * pi):
-            raise ValueError("Provide the principal azimuthal angle for the incident beam (must be between 0 and 2pi, excluding 2pi).")
+    # `phi0` is also the azimuthal angle about which the Fourier modes of the BCs are defined, so it is checked even without a beam
+    if not (0 <= phi0 and phi0 < 2 * pi):
+        raise ValueError("Provide the principal azimuthal angle `phi0` (must be between 0 and 2pi, excluding 2pi).")
     # Ensure that the BC inputs are of the correct shape
-    if len(np.atleast_1d(b_pos)) == 1:
+    if np.size(b_pos) == 1:
         b_pos_is_scalar = True
-    elif np.ndim(b_pos) == 1 and len(b_pos) == N:
+    elif np.ndim(b_pos) == 1 and np.size(b_pos) == N:
         b_pos_is_vector = True
     elif not np.shape(b_pos) == (N, NFourier):
         raise ValueError("The shape of the bottom boundary condition is incorrect.")
-    if len(np.atleast_1d(b_neg)) == 1:
+    if np.size(b_neg) == 1:
         b_neg_is_scalar = True
-    elif np.ndim(b_neg) == 1 and len(b_neg) == N:
+    elif np.ndim(b_neg) == 1 and np.size(b_neg) == N:
         b_neg_is_vector = True
     elif not np.shape(b_neg) == (N, NFourier):
         raise ValueError("The shape of the top boundary condition is incorrect.")
@@ -321,9 +329,10 @@ def pydisort(
     if cache_asso_leg not in (None, "no_mu0", "mu0"):
         raise ValueError('`cache_asso_leg` must be one of None, "no_mu0" or "mu0".')
     # The radii of the layer boundaries must be positive and decrease from the top boundary to the bottom boundary
-    if radii_arr is not None:
-        radii_arr = np.array(radii_arr, dtype=float)
-        if not np.shape(radii_arr) == (NLayers + 1,):
+    Nradii = np.shape(radii_arr)[0]
+    apply_PS_correction = (Nradii > 0)
+    if apply_PS_correction:
+        if not Nradii == NLayers + 1:
             raise ValueError("`radii_arr` must have one radius for each layer boundary, i.e. one more than the number of layers.")
         if not (np.all(np.diff(radii_arr) < 0) and radii_arr[-1] > 0):
             raise ValueError("The radii of the layer boundaries must be positive and strictly decreasing (top to bottom).")
@@ -377,35 +386,6 @@ def pydisort(
         warnings.warn("Some delta-scaled phase function Legendre coefficients have a magnitude that is very close to 1" +
         " (this excludes the zeroth index coefficient which must be 1) which may cause numerical instability.")
     
-    # --------------------------------------------------------------------------------------------------------------------------
-    
-    # Rescale of sources 
-    # Refer to section 1.4 of the Comprehensive Documentation
-    # --------------------------------------------------------------------------------------------------------------------------
-    if there_is_iso_source:
-        rescale_factor = np.max(
-            (
-                I0,
-                np.max(b_pos),
-                np.max(b_neg),
-                scaled_s_poly_coeffs[0, 0],
-                scaled_s_poly_coeffs[-1, :] @ (scaled_tau_arr_with_0[-1] ** np.arange(Nscoeffs))
-            )
-        )
-        if rescale_factor > 0:
-            I0 = (I0 / rescale_factor).copy()
-            b_pos = (b_pos / rescale_factor).copy()
-            b_neg = (b_neg / rescale_factor).copy()
-            scaled_s_poly_coeffs = (scaled_s_poly_coeffs / rescale_factor).copy()
-        else:
-            rescale_factor = 1
-    else:
-        rescale_factor = np.max((I0, np.max(b_pos), np.max(b_neg)))
-        if rescale_factor != 0:
-            I0 = (I0 / rescale_factor).copy()
-            b_pos = (b_pos / rescale_factor).copy()
-            b_neg = (b_neg / rescale_factor).copy()
-            
     I0_div_4pi = I0 / (4 * pi)
     # --------------------------------------------------------------------------------------------------------------------------
 
@@ -416,7 +396,7 @@ def pydisort(
     if not there_is_beam_source:
         mu0_arr = scaled_mu0_arr = slant_tau_arr_with_0 = scaled_slant_tau_arr_with_0 = None
 
-    elif radii_arr is None:
+    elif not apply_PS_correction:
         # Plane-parallel atmosphere
         mu0_arr = scaled_mu0_arr = np.full(NLayers, mu0)
         slant_tau_arr_with_0 = prepend(tau_arr, NLayers, 0) / mu0
@@ -425,7 +405,7 @@ def pydisort(
     else:
         # Pseudo-spherical correction: the slant optical depth follows from the Chapman factors at the layer
         # boundaries and is linear in tau within each layer, where the beam therefore has an effective cosine
-        Chapman_factors = subroutines._Chapman_factors(mu0, radii_arr)
+        Chapman_factors = subroutines.compute_Chapman_factors(mu0, radii_arr)
         slant_tau_arr_with_0 = prepend(Chapman_factors @ thickness_arr, NLayers, 0)
         scaled_slant_tau_arr_with_0 = prepend(Chapman_factors @ scaled_thickness_arr, NLayers, 0)
         mu0_arr = thickness_arr / np.diff(slant_tau_arr_with_0)
@@ -439,13 +419,12 @@ def pydisort(
         scaled_tau_arr_with_0,
         mu_arr_pos,
         M_inv, W,
-        N, NQuad, NLeg,
+        N, NQuad, NLeg, Nscoeffs,
         NFourier, NLayers, NBDRF,
         is_atmos_multilayered,
         weighted_scaled_Leg_coeffs,
         BDRF_Fourier_modes,
-        mu0, I0, I0_div_4pi,
-        rescale_factor, phi0,
+        mu0, I0, I0_div_4pi, phi0,
         there_is_beam_source,
         mu0_arr, slant_tau_arr_with_0,
         scaled_mu0_arr, scaled_slant_tau_arr_with_0,
@@ -465,10 +444,11 @@ def pydisort(
     flux_up, flux_down, u0, u_star = outputs
 
     # NT corrections to the intensity but not the flux (refer to section 3.7.3 of the Comprehensive Documentation).
-    # As in Stamnes' DISORT, they are not performed if the pseudo-spherical correction is applied.
+    # With the pseudo-spherical correction only the TMS correction is performed (refer to section 4.2).
     u = _NT_corrections(
         u_star,
-        NT_cor and radii_arr is None,
+        NT_cor,
+        not apply_PS_correction,
         interpolate_mu,
         tau_arr,
         thickness_arr,
@@ -485,7 +465,7 @@ def pydisort(
         scaled_thickness_arr,
         scaled_omega_arr,
         mu0, phi0, I0_div_4pi,
-        rescale_factor,
+        scaled_mu0_arr, scaled_slant_tau_arr_with_0,
         there_is_beam_source,
     )
 

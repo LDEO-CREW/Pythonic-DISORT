@@ -1,6 +1,6 @@
 import numpy as np
-from scipy.integrate import quad_vec
 import PythonicDISORT
+from PythonicDISORT.subroutines import _compare_antiderivative, _compare_derivative
 from math import pi
 import pytest
 
@@ -10,7 +10,7 @@ import pytest
 
 # Inhomogeneous 3-layer atmosphere with delta-M scaling and NT corrections applicable
 tau_arr = np.array([2, 5, 8])
-NLayers = len(tau_arr)
+NLayers = tau_arr.size
 omega_arr = np.array([0.85, 0.75, 0.6])
 NQuad = 8
 g_per_layer = np.array([0.85, 0.6, 0.2])
@@ -20,11 +20,11 @@ I0 = pi / mu0
 phi0 = 0.9 * pi
 f_arr = Leg_coeffs_all[:, NQuad]
 
-# Evaluation points; the downward (negative) `mu` values are chosen away from
-# `-mu0` and from the delta-scaled `-mu0` of the IMS correction
-mu_eval = np.array([0.9, 0.7, 0.35, 0.15, -0.2, -0.45, -0.8, -0.95])
-tau_eval = np.array([0.0, 0.5, 2.0, 3.7, 8.0])
-phi_eval = np.array([0.0, 1.1, pi, 5.0])
+# Evaluation points; |mu| >= 0.01 since closer to the horizon the finite differences of `test_NT_derivative` are inaccurate
+rng = np.random.default_rng(0) # Seed the RNG
+mu_eval = np.repeat([-1, 1], 4) * rng.uniform(0.01, 1, 8)
+phi_eval = rng.uniform(0, 2 * pi, 4)
+tau_eval = np.concatenate([[0], tau_arr, rng.uniform(0, tau_arr[-1], 2)])
 
 
 def _pydisort(NT_cor, **kwargs):
@@ -52,37 +52,22 @@ def test_NT_at_quad_nodes():
 
 def test_interp_NT_antiderivative():
     """The antiderivative branch of the corrections at evaluation points must
-    integrate correctly (same idiom as the `I_test.py` problems)."""
+    integrate correctly over each layer."""
     u = _pydisort(True, interpolate_mu=True)[4]
-
-    end = tau_arr[-1]
-    upper = tau_arr.astype(float)
-    lower = np.insert(upper[:-1] + 1e-15, 0, 0)
-
-    integral = quad_vec(lambda tau: u(mu_eval, tau, phi_eval), 0, end)[0]
-    telescoped = (
-        u(mu_eval, upper, phi_eval, -1)
-        - u(mu_eval, lower, phi_eval, -1)
-    ).sum(axis=1)
-    assert np.allclose(integral, telescoped)
+    assert _compare_antiderivative(lambda tau, *args: u(mu_eval, tau, phi_eval, *args), tau_arr) <= 1
 
 
 def test_NT_derivative():
     """The tau-derivative of the corrected intensity must match central finite differences of it,
     at the quadrature nodes and at arbitrary `mu` (`interpolate_mu=True`), including at the
     removable singularities of the corrections."""
-    tau_interior = np.array([0.3, 1.1, 1.99, 2.5, 4.2, 5.01, 6.6, 7.9])
-    h = 1e-5
+    tau_interior = np.random.default_rng(1).uniform(0.01, tau_arr[-1] - 0.01, 8)
     u_nodes = _pydisort(True)[4]
-    derivative = u_nodes(tau_interior, phi_eval, 1)
-    finite_diff = (u_nodes(tau_interior + h, phi_eval) - u_nodes(tau_interior - h, phi_eval)) / (2 * h)
-    assert np.max(np.abs(derivative - finite_diff)) < 1e-7 * np.max(np.abs(derivative))
+    assert _compare_derivative(lambda tau, *args: u_nodes(tau, phi_eval, *args), tau_interior) <= 1
 
     u = _pydisort(True, interpolate_mu=True)[4]
     mu = np.append(mu_eval, -mu0)
-    derivative = u(mu, tau_interior, phi_eval, 1)
-    finite_diff = (u(mu, tau_interior + h, phi_eval) - u(mu, tau_interior - h, phi_eval)) / (2 * h)
-    assert np.max(np.abs(derivative - finite_diff)) < 1e-7 * np.max(np.abs(derivative))
+    assert _compare_derivative(lambda tau, *args: u(mu, tau, phi_eval, *args), tau_interior) <= 1
 
 
 def test_NT_Fourier_error_passthrough():
@@ -99,15 +84,17 @@ def test_NT_Fourier_error_passthrough():
         assert np.isscalar(Fourier_error_ref) and Fourier_error_ref >= 0
 
         vals, Fourier_error = u_true(tau_eval, phi_eval, tau_derivative_order, True)
-        assert np.allclose(vals, u_true(tau_eval, phi_eval, tau_derivative_order))
-        assert np.isclose(Fourier_error, Fourier_error_ref)
+        ref = u_true(tau_eval, phi_eval, tau_derivative_order)
+        assert np.max(np.abs(vals - ref)) <= 1e-12 * np.max(np.abs(ref))
+        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-12 * Fourier_error_ref
 
         Fourier_error_ref = u_false_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)[1]
         assert np.isscalar(Fourier_error_ref) and Fourier_error_ref >= 0
 
         vals, Fourier_error = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)
-        assert np.allclose(vals, u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order))
-        assert np.isclose(Fourier_error, Fourier_error_ref)
+        ref = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order)
+        assert np.max(np.abs(vals - ref)) <= 1e-12 * np.max(np.abs(ref))
+        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-12 * Fourier_error_ref
 
 
 def test_interp_NT_singularity_continuity():

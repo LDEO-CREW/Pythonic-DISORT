@@ -1,6 +1,5 @@
 import numpy as np
 import PythonicDISORT
-from PythonicDISORT.subroutines import _compare
 from math import pi
 
 # ======================================================================================================
@@ -10,7 +9,7 @@ from math import pi
 def test_11a():
     ######################################### PYDISORT ARGUMENTS #######################################
     tau_arr = np.arange(16) / 2 + 0.5
-    NLayers = len(tau_arr)
+    NLayers = tau_arr.size
     omega_arr = np.full(NLayers, 0.8)
     NQuad = 16
     Leg_coeffs_all = np.tile(0.75 ** np.arange(32), (NLayers, 1))
@@ -23,7 +22,7 @@ def test_11a():
     NT_cor = True
     b_neg=1
     b_pos=1
-    BDRF_Fourier_modes=[lambda mu, neg_mup: np.full((len(mu), len(neg_mup)), 1)]
+    BDRF_Fourier_modes=[lambda mu, neg_mup: np.full((mu.size, neg_mup.size), 1)]
     s_poly_coeffs=np.tile(np.array([6, 7]), (NLayers, 1))
 
     # Optional (unused)
@@ -35,10 +34,9 @@ def test_11a():
     ####################################################################################################
     
     # Test points
-    Nphi = int((NQuad * pi) // 2) * 2 + 1  
-    phi_arr, full_weights_phi = PythonicDISORT.subroutines.Clenshaw_Curtis_quad(Nphi)
-    Ntau = 100
-    tau_test_arr = np.sort(np.random.random(Ntau) * tau_arr[-1])
+    rng = np.random.default_rng(0)  # Seed the RNG
+    phi_arr = rng.uniform(0, 2 * pi, 4)
+    tau_test_arr = np.sort(rng.uniform(0, tau_arr[-1], 100))
     
     # Call pydisort function
     flux_up_1layer, flux_down_1layer, u0, u_1layer = PythonicDISORT.pydisort(
@@ -67,7 +65,11 @@ def test_11a():
         NT_cor=True,
     )[1:]
     
-    assert np.allclose(flux_up_1layer(tau_test_arr), flux_up_16layers(tau_test_arr))
-    assert np.allclose(flux_down_1layer(tau_test_arr), flux_down_16layers(tau_test_arr))
-    assert np.allclose(u_1layer(tau_test_arr, phi_arr), u_16layers(tau_test_arr, phi_arr))
+    # Near bit equality
+    for ours, ref in (
+        (flux_up_16layers(tau_test_arr), flux_up_1layer(tau_test_arr)),
+        (np.array(flux_down_16layers(tau_test_arr)), np.array(flux_down_1layer(tau_test_arr))),
+        (u_16layers(tau_test_arr, phi_arr), u_1layer(tau_test_arr, phi_arr)),
+    ):
+        assert np.max(np.abs(ours - ref)) <= 1e-12 * np.max(np.abs(ref))
     # --------------------------------------------------------------------------------------------------

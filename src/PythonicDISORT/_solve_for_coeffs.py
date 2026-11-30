@@ -13,7 +13,7 @@ def _solve_for_coeffs(
     mathscr_v_coeffs,                         # Polynomial coefficients of the particular solution for isotropic internal sources
     scaled_tau_arr_with_0,                    # Delta-scaled lower boundary of layers with 0 inserted in front
     mu_arr_pos, mu_arr_pos_times_W,           # Upper hemisphere quadrature nodes (cosine polar angles); same but multiplied by weights
-    N, NQuad,                                 # Number of 1) upper 2) both hemispheres quadrature nodes
+    N, NQuad, Nscoeffs,                       # Number of 1) upper 2) both hemispheres quadrature nodes; 3) isotropic source coefficients
     NLayers, NBDRF,                           # Number of 1) layers; 2) BDRF Fourier modes
     is_atmos_multilayered,                    # Is the atmosphere multilayered?
     BDRF_Fourier_modes,                       # BDRF Fourier modes
@@ -48,6 +48,7 @@ def _solve_for_coeffs(
     | `mu_arr_pos_times_W`           | `NQuad/2`                                    |
     | `N`                            | scalar                                       |
     | `NQuad`                        | scalar                                       |
+    | `Nscoeffs`                     | scalar                                       |
     | `NLayers`                      | scalar                                       |
     | `NBDRF`                        | scalar                                       |
     | `is_atmos_multilayered`        | boolean                                      |
@@ -84,8 +85,8 @@ def _solve_for_coeffs(
     if there_is_beam_source:
         beam_arr_with_0 = np.exp(-scaled_slant_tau_arr_with_0)
     if there_is_iso_source:
-        mathscr_v_top = _poly_tau_derivative(mathscr_v_coeffs, scaled_tau_arr_with_0[:-1], 0)
-        mathscr_v_bottom = _poly_tau_derivative(mathscr_v_coeffs, scaled_tau_arr_with_0[1:], 0)
+        mathscr_v_top = _poly_tau_derivative(Nscoeffs, mathscr_v_coeffs, scaled_tau_arr_with_0[:-1], 0)
+        mathscr_v_bottom = _poly_tau_derivative(Nscoeffs, mathscr_v_coeffs, scaled_tau_arr_with_0[1:], 0)
 
     RHS = np.empty(dim)
     i_bot = dim - N # Equals `j_bot_right`
@@ -131,7 +132,7 @@ def _solve_for_coeffs(
         sR, sC = LHS.strides
         # Stacks for a single batched `np.linalg.solve` over all Fourier modes after the
         # assembly loop; this removes the per-mode LAPACK dispatch overhead. The banded
-        # path keeps its per-mode loop as `scipy.linalg.solve_banded` cannot batch.
+        # path keeps its per-mode loop as `scipy.linalg.solve_banded` cannot batch-solve.
         LHS_batch = np.empty((NFourier, dim, dim))
         RHS_batch = np.empty((NFourier, dim))
         def _dense_slab(r0, c0, nrows, ncols):
@@ -143,7 +144,7 @@ def _solve_for_coeffs(
             return as_strided(base, shape=(NLayers - 1, nrows, ncols),                                
                               strides=(NQuad * (sR + sC), sR, sC))                                    
     
-    # The following loops can easily be parallelized, but the speed-up is unlikely to be worth the overhead
+    # Some kind of loop over `NFourier` must exist since `sc.linalg.solve_banded` cannot batch-solve
     for m in range(NFourier):
         m_equals_0 = (m == 0)
         there_is_BDRF_mode = (NBDRF > m) 

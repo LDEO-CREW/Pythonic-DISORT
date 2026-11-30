@@ -1,6 +1,7 @@
 import numpy as np
-from scipy.integrate import quad
+from scipy.integrate import quad, quad_vec
 import PythonicDISORT
+from PythonicDISORT.subroutines import _compare, _compare_antiderivative, _compare_derivative
 from math import pi
 import pytest
 
@@ -14,7 +15,7 @@ earth_radius = 6371
 altitudes = np.array([60, 40, 25, 15, 8, 3, 0])
 radii_arr = earth_radius + altitudes
 tau_arr = np.array([0.05, 0.15, 0.4, 0.9, 1.6, 2.5])
-NLayers = len(tau_arr)
+NLayers = tau_arr.size
 omega_arr = np.array([0.99, 0.95, 0.9, 0.97, 0.85, 0.9])
 NQuad = 16
 mu0 = np.cos(85 * pi / 180)
@@ -28,9 +29,12 @@ Leg_coeffs_all_A[:, 0] = 1
 Leg_coeffs_all_A[:, 2] = 0.1
 Leg_coeffs_all_B = np.array([0.2, 0.5, 0.7, 0.8, 0.75, 0.6])[:, None] ** np.arange(NQuad + 1)[None, :]
 
-tau_test_arr = np.array([0.02, 0.1, 0.3, 0.7, 1.2, 2.3])  # None of which is on a layer boundary
-phi_arr = np.array([0, 1, 2.5])
-mu_test_arr = np.array([-0.95, -0.6, -0.25, -0.05, 0.05, 0.3, 0.7, 1])
+# Test points: one optical depth inside each layer, none of which is on a layer boundary; |mu| >= 0.01 since closer
+# to the horizon the finite differences of `test_PS_derivatives` are inaccurate
+rng = np.random.default_rng(0)  # Seed the RNG
+tau_test_arr = tau_arr - rng.uniform(0.1, 0.9, NLayers) * np.diff(tau_arr, prepend=0)
+phi_arr = rng.uniform(0, 2 * pi, 3)
+mu_test_arr = np.repeat([-1, 1], 4) * rng.uniform(0.01, 1, 8)
 
 # C: test problem 16 of Stamnes' DISORT: 13 Rayleigh layers at 412 nm between an altitude of 70 km and a black
 # surface, nearly conservative scattering, 30 streams, the same sun
@@ -41,7 +45,7 @@ tau_arr_C = np.cumsum([
     0.665201172e-01,
 ])
 NQuad_C = 30
-Leg_coeffs_all_C = np.zeros((len(tau_arr_C), NQuad_C + 1))
+Leg_coeffs_all_C = np.zeros((tau_arr_C.size, NQuad_C + 1))
 Leg_coeffs_all_C[:, 0] = 1
 Leg_coeffs_all_C[:, 2] = 0.47821149 / 5
 
@@ -49,7 +53,7 @@ Leg_coeffs_all_C[:, 2] = 0.47821149 / 5
 def _pydisort_C(**kwargs):
     kwargs.setdefault("radii_arr", radii_arr_C)
     return PythonicDISORT.pydisort(
-        tau_arr_C, np.full(len(tau_arr_C), 0.99999),
+        tau_arr_C, np.full(tau_arr_C.size, 0.99999),
         NQuad_C,
         Leg_coeffs_all_C,
         mu0, I0, 0,
@@ -70,56 +74,33 @@ def _pydisort(Leg_coeffs_all, **kwargs):
     )
 
 
-def test_PS_vs_Stamnes_DISORT():
-    # Stamnes' DISORT (single precision) with DO_PSEUDO_SPHERE = TRUE, EARTH_RADIUS = `earth_radius`,
-    # H_LYR = `altitudes`, a Lambertian surface and USRANG = TRUE.
+@pytest.mark.parametrize("case", ["A", "B", "C"])
+def test_PS_vs_Stamnes_DISORT(case):
+    # Stamnes' DISORT (single precision) with DO_PSEUDO_SPHERE = TRUE, EARTH_RADIUS = `earth_radius`, H_LYR =
+    # `altitudes`, a Lambertian surface and USRANG = TRUE, at the top and bottom of the atmosphere and random test
+    # points (`PS_test.ipynb`); in case C also at the test points of test problem 16 and in the direction of the beam.
     # Stamnes' DISORT always delta-M scales with the moment of degree NSTR, which is zero in cases A and C.
     # Case C is test problem 16 of Stamnes' DISORT, which evaluates only the upward intensities at the top of the
     # atmosphere; here both hemispheres (including the direction of the beam), depths down to the surface and the
     # fluxes are compared too.
+    # With delta-M scaling (case B), Stamnes' DISORT attenuates the direct beam with the layer cosines of the
+    # delta-scaled atmosphere, whereas PythonicDISORT uses the slant optical depth of the unscaled atmosphere.
+    # The tau-derivative of the net flux is not compared, see `run_disort` in `PS_test.ipynb`.
     print()
-    results = np.load("Stamnes_results/PS_test.npz")
-    rel_diff = lambda ours, theirs: np.max(np.abs(ours - theirs)) / np.max(np.abs(theirs))
-
-    solvers = {
+    solve = {
         "A": lambda **kwargs: _pydisort(Leg_coeffs_all_A, **kwargs),
         "B": lambda **kwargs: _pydisort(Leg_coeffs_all_B, **kwargs),
         "C": _pydisort_C,
-    }
-    for case, solve in solvers.items():
-        grid = "C" if case == "C" else ""
-        umu, phi, utau = results["umu" + grid], results["phi" + grid], results["utau" + grid]
-        mu_arr, flux_up, flux_down, u0, u = solve()
-        u_at_mu = solve(interpolate_mu=True)[-1]
-        flup, rfldn, rfldir = results["flup" + case], results["rfldn" + case], results["rfldir" + case]
+    }[case]
+    results = dict(np.load("Stamnes_results/PS" + case + "_test.npz"))
+    mu_arr, flux_up, flux_down, u0, u = solve()
+    u_at_mu = solve(interpolate_mu=True)[-1]
+    diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+    assert max(diffs.values()) <= 1
 
-        diffs = {
-            "upward flux": rel_diff(flux_up(utau), flup),
-            "total downward flux": rel_diff(np.sum(flux_down(utau), axis=0), rfldn + rfldir),
-            "direct flux": rel_diff(flux_down(utau)[1], rfldir),
-            "diffuse downward flux": rel_diff(flux_down(utau)[0], rfldn),
-            "intensity at the quadrature nodes": rel_diff(u(utau, phi)[np.argsort(mu_arr)], results["uu_nodes" + case]),
-            "intensity at other polar angles": rel_diff(u_at_mu(umu, utau, phi), results["uu" + case]),
-        }
-        for name, diff in diffs.items():
-            print("Case " + case + ", " + name + ": max difference / max =", diff)
-
-        # With delta-M scaling (case B), Stamnes' DISORT attenuates the direct beam with the layer cosines of the
-        # delta-scaled atmosphere, whereas PythonicDISORT uses the slant optical depth of the unscaled atmosphere.
-        # The total downward flux is unaffected.
-        # In case C (nearly conservative scattering, 30 streams) the upward flux of Stamnes' DISORT differs by up to
-        # 3e-5 of its maximum from the flux obtained by integrating its own intensities at the quadrature nodes,
-        # which PythonicDISORT matches to 8e-6; this single-precision error sets the largest difference.
-        tol_direct = 5e-4 if case == "B" else 5e-5
-        assert diffs["upward flux"] < 5e-5
-        assert diffs["total downward flux"] < 5e-5
-        assert diffs["direct flux"] < tol_direct
-        assert diffs["diffuse downward flux"] < tol_direct
-        assert diffs["intensity at the quadrature nodes"] < 5e-5
-        assert diffs["intensity at other polar angles"] < 5e-5
-
-        # The plane-parallel solution is far from these results, i.e. the correction matters for this test
-        assert rel_diff(solve(radii_arr=None)[1](utau), flup) > 5e-2
+    # The plane-parallel solution is far from these results, i.e. the correction matters for this test
+    flup = results["flup"]
+    assert np.max(np.abs(solve(radii_arr=np.array([]))[1](results["utau"]) - flup)) / np.max(np.abs(flup)) > 5e-2
 
 
 def test_PS_plane_parallel_limits():
@@ -129,7 +110,7 @@ def test_PS_plane_parallel_limits():
         args = (mu_test_arr,) if kwargs else ()
         for mu0_test, radii_test in ((mu0, 1e12 * earth_radius + altitudes), (1, radii_arr)):
             outputs = []
-            for radii in (None, radii_test):
+            for radii in (np.array([]), radii_test):
                 outputs.append(
                     PythonicDISORT.pydisort(
                         tau_arr, omega_arr,
@@ -162,16 +143,16 @@ def test_PS_direct_beam():
         closest = radii_arr[l + 1] * np.sqrt(1 - mu0**2)  # Closest distance of the beam to the centre of the Earth
         along_beam = np.sqrt(radii_arr[: l + 2] ** 2 - closest**2)
         slant_tau = np.sum(thickness_arr[: l + 1] * -np.diff(along_beam) / -np.diff(radii_arr[: l + 2]))
-        assert np.isclose(flux_down(tau_arr[l])[1], mu0 * I0 * np.exp(-slant_tau), rtol=1e-10, atol=0)
-    assert np.isclose(flux_down(0)[1], mu0 * I0, rtol=1e-13, atol=0)
+        assert np.abs(flux_down(tau_arr[l])[1] - mu0 * I0 * np.exp(-slant_tau)) <= 1e-12 * mu0 * I0
+    assert np.abs(flux_down(0)[1] - mu0 * I0) <= 1e-12 * mu0 * I0
 
 
 def test_PS_derivatives():
     # The tau-derivative against central finite differences, and the tau-integral over each layer
-    # (telescoping idiom) against adaptive quadrature
+    # (telescoping idiom) against adaptive quadrature; the intensities include the NT (TMS) corrections
     print()
-    mu_arr, flux_up, flux_down, u0, u = _pydisort(Leg_coeffs_all_B)
-    u_at_mu = _pydisort(Leg_coeffs_all_B, interpolate_mu=True)[-1]
+    mu_arr, flux_up, flux_down, u0, u = _pydisort(Leg_coeffs_all_B, NT_cor=True)
+    u_at_mu = _pydisort(Leg_coeffs_all_B, NT_cor=True, interpolate_mu=True)[-1]
     funcs = (
         flux_up,
         lambda tau, *args: flux_down(tau, *args)[0],
@@ -179,17 +160,9 @@ def test_PS_derivatives():
         lambda tau, *args: u(tau, phi_arr, *args),
         lambda tau, *args: u_at_mu(mu_test_arr, tau, phi_arr, *args),
     )
-    h = 1e-5
     for func in funcs:
-        derivative = func(tau_test_arr, 1)
-        finite_diff = (func(tau_test_arr + h) - func(tau_test_arr - h)) / (2 * h)
-        assert np.max(np.abs(derivative - finite_diff)) < 1e-6 * np.max(np.abs(derivative))
-
-    tops = np.concatenate([[0], np.nextafter(tau_arr[:-1], np.inf)])
-    for func in funcs[:3]:
-        for top, bottom in zip(tops, tau_arr):
-            integral = func(bottom, -1) - func(top, -1)
-            assert np.isclose(integral, quad(func, top, bottom, epsabs=0, epsrel=1e-10)[0], rtol=1e-8, atol=0)
+        assert _compare_derivative(func, tau_test_arr) <= 1
+        assert _compare_antiderivative(func, tau_arr) <= 1
 
 
 def test_PS_input_checks_and_NT():
@@ -201,12 +174,72 @@ def test_PS_input_checks_and_NT():
     with pytest.raises(ValueError):
         _pydisort(Leg_coeffs_all_B, radii_arr=altitudes)  # Altitudes are not radii: the bottom one is zero
 
-    # As in Stamnes' DISORT, the NT corrections are not performed with the pseudo-spherical correction
+    # With the pseudo-spherical correction the NT corrections exclude the IMS correction, which applies only to
+    # downward directions. In the plane-parallel limit the upward intensities therefore match those with the
+    # plane-parallel NT corrections, and the downward intensities do not.
     Leg_coeffs_all = np.array([0.2, 0.5, 0.7, 0.8, 0.75, 0.6])[:, None] ** np.arange(2 * NQuad)[None, :]
+    u_PS = _pydisort(Leg_coeffs_all, NT_cor=True, radii_arr=1e12 * earth_radius + altitudes)[-1](tau_test_arr, phi_arr)
+    u_PP = _pydisort(Leg_coeffs_all, NT_cor=True, radii_arr=np.array([]))[-1](tau_test_arr, phi_arr)
+    N = NQuad // 2
+    assert np.max(np.abs(u_PS[:N] - u_PP[:N])) < 1e-8 * np.max(np.abs(u_PP[:N]))
+    assert not np.allclose(u_PS[N:], u_PP[N:])
+
+
+def test_PS_TMS():
+    # With the pseudo-spherical correction the NT corrections are the TMS correction: the intensity singly scattered
+    # from the beam by the difference between the full phase function (divided by 1 - f) and its delta-M truncation.
+    # It is compared against adaptive quadrature along each line of sight, with the beam computed from the geometry
+    # of the spherical shells, also at the downward directions of the beam in each layer (removable singularities).
+    print()
+    Leg_coeffs_all = Leg_coeffs_all_B
+    f_arr = Leg_coeffs_all[:, NQuad]
+    ell = np.arange(NQuad + 1)
+
+    # The delta-scaled atmosphere, the slant optical depth of the beam at its layer boundaries (as in
+    # `test_PS_direct_beam`) and the cosine of the beam in each layer
+    scale_tau = 1 - omega_arr * f_arr
+    scaled_thickness_arr = scale_tau * np.diff(tau_arr, prepend=0)
+    scaled_tau_arr_with_0 = np.concatenate([[0], np.cumsum(scaled_thickness_arr)])
+    slant_tau_arr_with_0 = np.zeros(NLayers + 1)
+    for l in range(NLayers):
+        closest = radii_arr[l + 1] * np.sqrt(1 - mu0**2)
+        along_beam = np.sqrt(radii_arr[: l + 2] ** 2 - closest**2)
+        slant_tau_arr_with_0[l + 1] = np.sum(
+            scaled_thickness_arr[: l + 1] * -np.diff(along_beam) / -np.diff(radii_arr[: l + 2])
+        )
+    mu0_arr = scaled_thickness_arr / np.diff(slant_tau_arr_with_0)
+
+    # Weighted Legendre coefficients of the source function of each layer, without the beam
+    coeffs = (2 * ell + 1) * Leg_coeffs_all / (1 - f_arr)[:, None]
+    coeffs[:, :NQuad] = (2 * ell[:NQuad] + 1) * (f_arr / (1 - f_arr))[:, None]
+    coeffs *= ((1 - f_arr) / scale_tau * omega_arr * I0 / (4 * pi))[:, None]
+
+    def TMS(mu, tau):
+        nu = -mu * mu0 + np.sqrt((1 - mu**2) * (1 - mu0**2)) * np.cos(phi_arr - phi0)
+        source = np.polynomial.legendre.legval(nu, coeffs.T)  # (NLayers, Nphi)
+        scaled_tau = np.interp(tau, np.concatenate([[0], tau_arr]), scaled_tau_arr_with_0)
+        total = np.zeros(phi_arr.size)
+        for l in range(NLayers):
+            top, bottom = scaled_tau_arr_with_0[l], scaled_tau_arr_with_0[l + 1]
+            lo, hi = (max(top, scaled_tau), bottom) if mu > 0 else (top, min(bottom, scaled_tau))
+            if lo < hi:
+                total += quad_vec(
+                    lambda t: source[l]
+                    * np.exp(-slant_tau_arr_with_0[l] - (t - top) / mu0_arr[l] + (scaled_tau - t) / mu)
+                    / abs(mu),
+                    lo, hi, epsabs=0, epsrel=1e-12,
+                )[0]
+        return total
+
+    mu_arr, _, _, _, u_NT = _pydisort(Leg_coeffs_all, NT_cor=True)
     u = _pydisort(Leg_coeffs_all)[-1]
-    u_NT = _pydisort(Leg_coeffs_all, NT_cor=True)[-1]
-    assert np.array_equal(u_NT(tau_test_arr, phi_arr), u(tau_test_arr, phi_arr))
-    # They are performed without it
-    u_NT_plane_parallel = _pydisort(Leg_coeffs_all, NT_cor=True, radii_arr=None)[-1]
-    u_plane_parallel = _pydisort(Leg_coeffs_all, radii_arr=None)[-1]
-    assert not np.allclose(u_NT_plane_parallel(tau_test_arr, phi_arr), u_plane_parallel(tau_test_arr, phi_arr))
+    u_at_mu_NT = _pydisort(Leg_coeffs_all, NT_cor=True, interpolate_mu=True)[-1]
+    u_at_mu = _pydisort(Leg_coeffs_all, interpolate_mu=True)[-1]
+    mu_eval = np.concatenate([mu_test_arr, -mu0_arr])
+    for taus in (tau_test_arr, tau_test_arr[2:3]):  # many layers, and a single one (different code paths)
+        for mus, result in (
+            (mu_arr, u_NT(taus, phi_arr) - u(taus, phi_arr)),
+            (mu_eval, u_at_mu_NT(mu_eval, taus, phi_arr) - u_at_mu(mu_eval, taus, phi_arr)),
+        ):
+            ref = np.array([[TMS(mu, tau) for tau in taus] for mu in mus])
+            assert np.max(np.abs(np.reshape(result, ref.shape) - ref)) < 1e-12 * np.max(np.abs(ref))

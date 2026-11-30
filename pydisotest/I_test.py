@@ -1,7 +1,6 @@
 import numpy as np
-from scipy.integrate import quad, quad_vec
 import PythonicDISORT
-from PythonicDISORT.subroutines import cache_BDRF_Fourier_modes
+from PythonicDISORT.subroutines import _compare_antiderivative, cache_BDRF_Fourier_modes
 from math import pi
 
 # ======================================================================================================
@@ -18,7 +17,7 @@ def test_Ia():
     
     ######################################### PYDISORT ARGUMENTS #######################################
     tau_arr = np.array([8/3, 16/3, 8]) # 3-layer homogeneous split
-    NLayers = len(tau_arr)
+    NLayers = tau_arr.size
     omega_arr = np.full(NLayers, 0.8)
     NQuad = 16
     Leg_coeffs_all = np.tile(0.75 ** np.arange(32), (NLayers, 1))
@@ -43,8 +42,7 @@ def test_Ia():
     ####################################################################################################
 
     # Test points
-    Nphi = int((NQuad * pi) // 2) * 2 + 1
-    phi_arr, full_weights_phi = PythonicDISORT.subroutines.Clenshaw_Curtis_quad(Nphi)
+    phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
@@ -60,16 +58,14 @@ def test_Ia():
         NT_cor=True,
     )[1:]
     
-    end = tau_arr[-1]
-    # Multi-layer integration via the documented antiderivative idiom (see `pydisort.py` docstring):
-    # per-layer local antiderivatives telescope when sampled at each layer bottom minus each layer top (+eps to ensure correct layer).
-    upper = tau_arr
-    lower = np.insert(tau_arr[:-1] + 1e-15, 0, 0)
-    assert np.allclose(quad_vec(lambda tau: u(tau, phi_arr), 0, end)[0], (u(upper, phi_arr, -1) - u(lower, phi_arr, -1)).sum(axis=1))
-    assert np.allclose(quad_vec(u0, 0, end)[0], (u0(upper, -1) - u0(lower, -1)).sum(axis=-1))
-    assert np.allclose(quad(flux_up, 0, end)[0], (flux_up(upper, -1) - flux_up(lower, -1)).sum())
-    assert np.allclose(quad(lambda tau: flux_down(tau)[0], 0, end)[0], (flux_down(upper, -1)[0] - flux_down(lower, -1)[0]).sum())
-    assert np.allclose(quad(lambda tau: flux_down(tau)[1], 0, end)[0], (flux_down(upper, -1)[1] - flux_down(lower, -1)[1]).sum())
+    for func in (
+        flux_up,
+        lambda tau, *args: flux_down(tau, *args)[0],
+        lambda tau, *args: flux_down(tau, *args)[1],
+        u0,
+        lambda tau, *args: u(tau, phi_arr, *args),
+    ):
+        assert _compare_antiderivative(func, tau_arr) <= 1
     # ------------------------------------------------------------------------------------------------------------------
 
 
@@ -81,7 +77,7 @@ def test_Ib():
      
     ######################################### PYDISORT ARGUMENTS #######################################
     tau_arr = np.array([8/3, 16/3, 8]) # 3-layer homogeneous split
-    NLayers = len(tau_arr)
+    NLayers = tau_arr.size
     omega_arr = np.full(NLayers, 0.8)
     NQuad = 16
     Leg_coeffs_all = np.tile(0.75 ** np.arange(32), (NLayers, 1))
@@ -106,8 +102,7 @@ def test_Ib():
     ####################################################################################################
 
     # Test points
-    Nphi = int((NQuad * pi) // 2) * 2 + 1
-    phi_arr, full_weights_phi = PythonicDISORT.subroutines.Clenshaw_Curtis_quad(Nphi)
+    phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
@@ -123,15 +118,14 @@ def test_Ib():
         NT_cor=True,
     )[1:]
     
-    end = tau_arr[-1]
-    # Multi-layer integration via the documented antiderivative idiom.
-    upper = tau_arr
-    lower = np.insert(tau_arr[:-1] + 1e-15, 0, 0)
-    assert np.allclose(quad_vec(lambda tau: u(tau, phi_arr), 0, end)[0], (u(upper, phi_arr, -1) - u(lower, phi_arr, -1)).sum(axis=1))
-    assert np.allclose(quad_vec(u0, 0, end)[0], (u0(upper, -1) - u0(lower, -1)).sum(axis=-1))
-    assert np.allclose(quad(flux_up, 0, end)[0], (flux_up(upper, -1) - flux_up(lower, -1)).sum())
-    assert np.allclose(quad(lambda tau: flux_down(tau)[0], 0, end)[0], (flux_down(upper, -1)[0] - flux_down(lower, -1)[0]).sum())
-    assert np.allclose(quad(lambda tau: flux_down(tau)[1], 0, end)[0], (flux_down(upper, -1)[1] - flux_down(lower, -1)[1]).sum())
+    for func in (
+        flux_up,
+        lambda tau, *args: flux_down(tau, *args)[0],
+        lambda tau, *args: flux_down(tau, *args)[1],
+        u0,
+        lambda tau, *args: u(tau, phi_arr, *args),
+    ):
+        assert _compare_antiderivative(func, tau_arr) <= 1
     # ------------------------------------------------------------------------------------------------------------------
 
 
@@ -143,7 +137,7 @@ def test_Ic():
 
     ######################################### PYDISORT ARGUMENTS #######################################
     tau_arr = np.array([8/3, 16/3, 8]) # 3-layer homogeneous split
-    NLayers = len(tau_arr)
+    NLayers = tau_arr.size
     omega_arr = np.full(NLayers, 0.8)
     NQuad = 16
     Leg_coeffs_all = np.tile(0.75 ** np.arange(32), (NLayers, 1))
@@ -168,8 +162,7 @@ def test_Ic():
     ####################################################################################################
 
     # Test points
-    Nphi = int((NQuad * pi) // 2) * 2 + 1
-    phi_arr, full_weights_phi = PythonicDISORT.subroutines.Clenshaw_Curtis_quad(Nphi)
+    phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
@@ -185,15 +178,14 @@ def test_Ic():
         NT_cor=True,
     )[1:]
 
-    end = tau_arr[-1]
-    # Multi-layer integration via the documented antiderivative idiom.
-    upper = tau_arr
-    lower = np.insert(tau_arr[:-1] + 1e-15, 0, 0)
-    assert np.allclose(quad_vec(lambda tau: u(tau, phi_arr), 0, end)[0], (u(upper, phi_arr, -1) - u(lower, phi_arr, -1)).sum(axis=1))
-    assert np.allclose(quad_vec(u0, 0, end)[0], (u0(upper, -1) - u0(lower, -1)).sum(axis=-1))
-    assert np.allclose(quad(flux_up, 0, end)[0], (flux_up(upper, -1) - flux_up(lower, -1)).sum())
-    assert np.allclose(quad(lambda tau: flux_down(tau)[0], 0, end)[0], (flux_down(upper, -1)[0] - flux_down(lower, -1)[0]).sum())
-    assert np.allclose(quad(lambda tau: flux_down(tau)[1], 0, end)[0], (flux_down(upper, -1)[1] - flux_down(lower, -1)[1]).sum())
+    for func in (
+        flux_up,
+        lambda tau, *args: flux_down(tau, *args)[0],
+        lambda tau, *args: flux_down(tau, *args)[1],
+        u0,
+        lambda tau, *args: u(tau, phi_arr, *args),
+    ):
+        assert _compare_antiderivative(func, tau_arr) <= 1
     # ------------------------------------------------------------------------------------------------------------------
 
 
@@ -205,7 +197,7 @@ def test_Id(): # inhomogeneous 3-layer atmosphere with cubic source
 
     ######################################### PYDISORT ARGUMENTS #######################################
     tau_arr = np.array([2, 5, 8]) # inhomogeneous layer thicknesses
-    NLayers = len(tau_arr)
+    NLayers = tau_arr.size
     omega_arr = np.array([0.85, 0.75, 0.6]) # per-layer single-scattering albedo
     NQuad = 8 # reduced from 16 to bound runtime cost of this added test
     g_per_layer = np.array([0.85, 0.6, 0.2]) # forward / mid / near-isotropic asymmetry
@@ -231,8 +223,7 @@ def test_Id(): # inhomogeneous 3-layer atmosphere with cubic source
     ####################################################################################################
 
     # Test points
-    Nphi = int((NQuad * pi) // 2) * 2 + 1
-    phi_arr, full_weights_phi = PythonicDISORT.subroutines.Clenshaw_Curtis_quad(Nphi)
+    phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
@@ -248,15 +239,14 @@ def test_Id(): # inhomogeneous 3-layer atmosphere with cubic source
         NT_cor=NT_cor,
     )[1:]
 
-    end = tau_arr[-1]
-    # Multi-layer integration via the documented antiderivative idiom.
-    upper = tau_arr
-    lower = np.insert(tau_arr[:-1] + 1e-15, 0, 0)
-    assert np.allclose(quad_vec(lambda tau: u(tau, phi_arr), 0, end)[0], (u(upper, phi_arr, -1) - u(lower, phi_arr, -1)).sum(axis=1))
-    assert np.allclose(quad_vec(u0, 0, end)[0], (u0(upper, -1) - u0(lower, -1)).sum(axis=-1))
-    assert np.allclose(quad(flux_up, 0, end)[0], (flux_up(upper, -1) - flux_up(lower, -1)).sum())
-    assert np.allclose(quad(lambda tau: flux_down(tau)[0], 0, end)[0], (flux_down(upper, -1)[0] - flux_down(lower, -1)[0]).sum())
-    assert np.allclose(quad(lambda tau: flux_down(tau)[1], 0, end)[0], (flux_down(upper, -1)[1] - flux_down(lower, -1)[1]).sum())
+    for func in (
+        flux_up,
+        lambda tau, *args: flux_down(tau, *args)[0],
+        lambda tau, *args: flux_down(tau, *args)[1],
+        u0,
+        lambda tau, *args: u(tau, phi_arr, *args),
+    ):
+        assert _compare_antiderivative(func, tau_arr) <= 1
     # ------------------------------------------------------------------------------------------------------------------
 
 
@@ -268,7 +258,7 @@ def test_Ie(): # no beam source: only boundary and isotropic sources
 
     ######################################### PYDISORT ARGUMENTS #######################################
     tau_arr = np.array([2, 5, 8])
-    NLayers = len(tau_arr)
+    NLayers = tau_arr.size
     omega_arr = np.array([0.85, 0.75, 0.6])
     NQuad = 8
     Leg_coeffs_all = np.zeros((NLayers, NQuad))
@@ -285,8 +275,7 @@ def test_Ie(): # no beam source: only boundary and isotropic sources
     ####################################################################################################
 
     # Test points
-    Nphi = int((NQuad * pi) // 2) * 2 + 1
-    phi_arr, full_weights_phi = PythonicDISORT.subroutines.Clenshaw_Curtis_quad(Nphi)
+    phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
@@ -299,12 +288,11 @@ def test_Ie(): # no beam source: only boundary and isotropic sources
         s_poly_coeffs=s_poly_coeffs[:, :2],  # Linear
     )[1:]
 
-    end = tau_arr[-1]
-    # Multi-layer integration via the documented antiderivative idiom.
-    upper = tau_arr
-    lower = np.insert(tau_arr[:-1] + 1e-15, 0, 0)
-    assert np.allclose(quad_vec(lambda tau: u(tau, phi_arr), 0, end)[0], (u(upper, phi_arr, -1) - u(lower, phi_arr, -1)).sum(axis=1))
-    assert np.allclose(quad_vec(u0, 0, end)[0], (u0(upper, -1) - u0(lower, -1)).sum(axis=-1))
-    assert np.allclose(quad(flux_up, 0, end)[0], (flux_up(upper, -1) - flux_up(lower, -1)).sum())
-    assert np.allclose(quad(lambda tau: flux_down(tau)[0], 0, end)[0], (flux_down(upper, -1)[0] - flux_down(lower, -1)[0]).sum())
+    for func in (
+        flux_up,
+        lambda tau, *args: flux_down(tau, *args)[0],
+        u0,
+        lambda tau, *args: u(tau, phi_arr, *args),
+    ):
+        assert _compare_antiderivative(func, tau_arr) <= 1
     # ------------------------------------------------------------------------------------------------------------------

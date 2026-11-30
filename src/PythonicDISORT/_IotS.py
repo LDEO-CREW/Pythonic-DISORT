@@ -1,24 +1,28 @@
-from PythonicDISORT.subroutines import _poly_tau_derivative, _check_tau_derivative_order, _Fourier_error
+from PythonicDISORT.subroutines import _poly_tau_derivative, _Fourier_error
 from PythonicDISORT._solve_for_gen_and_part_sols import _asso_leg_table_by_offset
 
 import numpy as np
 import scipy as sc
+import warnings
 
 
-def _phi1(x):
-    """(1 - exp(-x)) / x for x >= 0, which is 1 at x = 0."""
-    return np.divide(-np.expm1(-x), x, out=np.ones_like(x), where=x != 0)
-
-
-def _poly_particular_solution(coeffs, mu, tau):
+def _poly_particular_solution(Ncoeffs, coeffs, mu, tau):
     """Particular solution along the cosines `mu` (Nmu,), at each of `tau` (Ntau,), for a source function which is
     a polynomial in tau with the coefficients `coeffs` (Ntau, Nmu, Ncoeffs): the sum over k of mu^k times the
-    k-th derivative of the polynomial. Returns an array of shape (Ntau, Nmu)."""
-    return sum(mu**k * _poly_tau_derivative(coeffs, tau, k) for k in range(np.shape(coeffs)[-1]))
+    k-th derivative of the polynomial. Returns an array of shape (Ntau, Nmu). Taking the power is safe since mu < 1."""
+    if Ncoeffs == 1:
+        return coeffs[:, :, 0]
+
+    if Ncoeffs == 2:
+        return coeffs[:, :, 0] + coeffs[:, :, 1] * (tau[:, None] + mu[None, :])
+
+    else:  # General case, Ncoeffs >= 3 (also works for Ncoeffs = 1 or 2; the unrolled cases are for speed)
+        return sum(mu**k * _poly_tau_derivative(Ncoeffs, coeffs, tau, k) for k in range(Ncoeffs))
 
 
 def _build_IotS(
     process_tau,                        # Function for the layer index and delta-scaled optical depth of each `tau`
+    reflected_beam_beyond,              # Function for the beam reflected by the BDRF modes beyond `NFourier`, or None
     um_bottom_neg,                      # Fourier modes of the downward intensity at the bottom boundary and quadrature nodes
     asso_leg_table,                     # Seminormalized associated Legendre table at `mu_arr_pos` (and `-mu0`) from the solver
     G_collect,                          # Eigenvector matrices
@@ -29,59 +33,40 @@ def _build_IotS(
     scaled_tau_arr_with_0,              # Delta-scaled lower boundary of layers with 0 inserted in front
     scale_tau,                          # Delta-scale factor for tau
     mu_arr_pos, W,                      # Upper hemisphere quadrature nodes and weights
-    N, NQuad, NLeg,                     # Number of 1) upper 2) both hemispheres quadrature nodes; 3) phase function Legendre coefficients
+    N, NQuad, NLeg, Nscoeffs,           # Number of 1) upper 2) both hemispheres quadrature nodes; 3) phase function 4) isotropic source coefficients
     NFourier, NLayers, NBDRF,           # Number of 1) intensity Fourier modes; 2) layers; 3) BDRF Fourier modes
     scaled_omega_arr,                   # Delta-scaled single-scattering albedos
     weighted_scaled_Leg_coeffs,         # Weighted and delta-scaled Legendre coefficients
     BDRF_Fourier_modes,                 # BDRF Fourier modes
-    mu0, I0_div_4pi, phi0,              # Direct beam parameters (rescaled)
-    rescale_factor,                     # Rescale factor of the sources
+    mu0, I0_div_4pi, phi0,              # Direct beam parameters
     there_is_beam_source,               # Is there a beam source?
     scaled_mu0_arr,                     # Cosine of the direct beam in each delta-scaled layer
     scaled_slant_tau_arr_with_0,        # Slant optical depth of the direct beam at each delta-scaled layer boundary
-    b_pos, b_neg,                       # Dirichlet BCs (rescaled)
+    b_pos, b_neg,                       # Dirichlet BCs
     b_pos_is_scalar, b_neg_is_scalar,   # Is each Dirichlet BC scalar and so isotropic?
-    scaled_s_poly_coeffs,               # Delta-scaled polynomial coefficients of isotropic source (rescaled)
+    scaled_s_poly_coeffs,               # Delta-scaled polynomial coefficients of isotropic source
     there_is_iso_source,                # Is there an isotropic source?
 ):
     """Builds the intensity functions `u0` (the 0th Fourier mode) and `u` (all Fourier modes) at arbitrary polar
-    angles, which `pydisort` returns if `interpolate_mu=True`, by the integration of the source function (IotS) of
-    Stamnes (1982), as in the subroutines `TERPEV`, `TERPSO` and `USRINT` of Stamnes' DISORT.
+    angles -- which `pydisort` returns if `interpolate_mu=True` (`u` wrapped by the NT corrections if they apply) -- 
+    via the integration of the source function (IotS) of Stamnes (1982), 
+    following the subroutines `TERPEV`, `TERPSO` and `USRINT` of Stamnes' DISORT.
     Refer to section 3.7.1 of the Comprehensive Documentation.
-    This function is wrapped by the `_assemble_intensity_and_fluxes` function.
-
-    For every Fourier mode and layer, the source function at a polar angle `mu` follows from the quadrature solution
-    through the scattering integral, so it has the same terms as that solution: the exponentials in tau of the
-    eigenvectors and of the direct beam and, for mode 0, the powers of tau of the isotropic source. The coefficients
-    of these terms at `mu` are the product of the associated Legendre functions at `mu` with the Legendre moments
-    of the terms of the quadrature solution. The transfer equation along `mu`,
-
-        mu du/dt = u - (source function), t being the delta-scaled tau,
-
-    is then integrated exactly from the boundary where the path starts, layer by layer. The same equation
-    gives the `tau`-derivative and an antiderivative of `u` from `u` and the source function.
-    The largest arrays, which have an entry for each Fourier mode, layer, `mu` and exponential, are work arrays
-    which are reused from call to call, and the most recent result is cached.
-
-    The eigenvector matrix consists of two blocks which swap between the upward and the downward quadrature nodes.
-    The Legendre moments of the eigenvectors of positive eigenvalues are therefore those of the eigenvectors of
-    negative eigenvalues with the sign of the odd degrees flipped, so only the latter are stored, with the
-    even and odd degrees apart: the coefficients at `mu` of the two kinds are `even + odd` and `even - odd`.
 
     Notable internal variables of _build_IotS
-    |     Variable      |              Type / Shape              |
-    | ----------------- | -------------------------------------- |
-    | `rates`           | `NFourier x NLayers x Nexp`            | Rate of each exponential term: the eigenvalues, then that of the direct beam
-    | `refs`            | `NLayers x Nexp`                       | Delta-scaled optical depth at which each exponential term equals 1
-    | `amplitudes`      | `NFourier x NLayers x Nexp`            | Coefficient of each exponential term: `C_collect`, then 1 for the direct beam
+    |     Variable      |               Type / Shape               |
+    | ----------------- | ---------------------------------------- |
+    | `rates`           | `NFourier x NLayers x Nexp`              | Rate of each exponential term: the eigenvalues, then that of the direct beam
+    | `refs`            | `NLayers x Nexp`                         | Delta-scaled optical depth at which each exponential term equals 1
+    | `amplitudes`      | `NFourier x NLayers x Nexp`              | Coefficient of each exponential term: `C_collect`, then 1 for the direct beam
     | `moments_even`    | `Nm_driven x NLayers x NLeg/2 x NQuad/2` | Legendre moments of even offset (degree minus mode) of the eigenvectors
     | `moments_odd`     | `Nm_driven x NLayers x NLeg/2 x NQuad/2` | Same but of odd offset
-    | `beam_moments`    | `Nm_driven x NLayers x NLeg`           | Legendre moments of the direct beam term
-    | `poly_moments`    | `NLayers x NLeg x Nscoeffs`            | Legendre moments of the polynomial terms (mode 0)
-    | `exp_boundaries`  | `NFourier x NLayers x 2 x Nexp`        | Each exponential term, times its amplitude, at the top and bottom of its layer
-    | `coeffs`          | `Nm_src x Nlayers x Nmu x Nexp`        | Source function coefficients at `mu`, before `amplitudes`, of the exponentials
-    | `integrals_whole` | `Nm_src x Nwhole x Nmu`                | Integral of the source function over each layer which is crossed whole
-    | `integrals_last`  | `Nm x Ntau x Nmu`                      | Integral of the source function over the last segment of each path
+    | `beam_moments`    | `Nm_driven x NLayers x NLeg`             | Legendre moments of the direct beam term
+    | `poly_moments`    | `NLayers x NLeg x Nscoeffs`              | Legendre moments of the polynomial terms (mode 0)
+    | `exp_boundaries`  | `NFourier x NLayers x 2 x Nexp`          | Each exponential term, times its amplitude, at the top and bottom of its layer
+    | `coeffs`          | `Nm_src x Nlayers x Nmu x Nexp`          | Source function coefficients at `mu`, before `amplitudes`, of the exponentials
+    | `integrals_whole` | `Nm_src x Nwhole x Nmu`                  | Integral of the source function over each layer which is crossed whole
+    | `integrals_last`  | `Nm x Ntau x Nmu`                        | Integral of the source function over the last segment of each path
     """
     st0 = scaled_tau_arr_with_0
     Nexp = NQuad + there_is_beam_source
@@ -96,23 +81,10 @@ def _build_IotS(
         refs = np.concatenate([refs, st0[:-1, None]], axis=1)
     # Fourier modes >= 1 vanish identically unless the direct beam or the BCs drive them
     Nm_driven = NFourier if there_is_beam_source or np.any(C_collect[1:]) else 1
-    # Consecutive Fourier modes are multiplied together; these groups are short as mode m only has NLeg - m degrees
-    Ngroup = max(1, NLeg // 8)
     # Each exponential term, times its amplitude, at the top and at the bottom of its layer; (NFourier, NLayers, 2, Nexp)
     exp_boundaries = amplitudes[:, :, None, :] * np.exp(
         rates[:, :, None, :] * (np.stack([st0[:-1], st0[1:]], axis=1)[:, :, None] - refs[:, None, :])
     )
-
-    # The largest arrays are work arrays which later calls reuse, as allocating such arrays anew is slow
-    _work = {}
-
-    def _get_work_arrays(shape):
-        """Three work arrays and a mask of the given shape, which are reused by every call with that shape."""
-        if shape not in _work:
-            if len(_work) >= 8:
-                _work.clear()
-            _work[shape] = (np.empty(shape), np.empty(shape), np.empty(shape), np.empty(shape, dtype=bool))
-        return _work[shape]
 
     # Legendre moments of the terms of the quadrature solution, which are independent of the evaluation points.
     # Their product with the associated Legendre functions at `mu` gives the coefficients of the terms
@@ -154,13 +126,14 @@ def _build_IotS(
         of one hemisphere: the Dirichlet BC plus, at the bottom boundary, the reflection by the BDRF of the
         downward intensity and of the direct beam. Returns an array of shape (Nm, Nmu)."""
         b, b_is_scalar = (b_pos, b_pos_is_scalar) if upward else (b_neg, b_neg_is_scalar)
-        modes = np.zeros((Nm, len(mu)))
+        modes = np.zeros((Nm, mu.size))
         if b_is_scalar:
             modes[0] = b
         else:
             # Vector BCs are only known at the quadrature nodes, so they are interpolated polynomially
             b = np.reshape(b, (N, -1))[:, :Nm]                                          # (N, 1) or (N, Nm)
-            modes[: np.shape(b)[1]] = sc.interpolate.BarycentricInterpolator(mu_arr_pos, b)(np.abs(mu)).T
+            # A fixed seed for its node permutation leaves NumPy's global random state untouched
+            modes[: np.shape(b)[1]] = sc.interpolate.BarycentricInterpolator(mu_arr_pos, b, rng=0)(np.abs(mu)).T
         if upward:
             for m in range(min(Nm, NBDRF)):
                 BDRF = BDRF_Fourier_modes[m]
@@ -176,8 +149,7 @@ def _build_IotS(
     def _segment_integrals(coeffs, rate, exp_start, exp_end, path, attenuation, mu):
         """Integral over path segments of the exponential terms of the source function, attenuated along the path
         to the end of each segment. The integral of each exponential is
-        (its value at the end - its attenuated value at the start) / (1 - mu * rate),
-        which is evaluated in work arrays.
+        (its value at the end - its attenuated value at the start) / (1 - mu * rate).
 
         Arguments of _segment_integrals
         |         Variable          |           Shape             |
@@ -186,23 +158,22 @@ def _build_IotS(
         | `rate`                    | `Nm_src x Nseg x Nexp`      |
         | `exp_start`, `exp_end`    | `Nm_src x Nseg x Nexp`      | Each exponential, times its amplitude, at the start and end of the segment
         | `path`, `attenuation`     | `Nseg x Nmu`                | Optical length of the segment along `mu` and the attenuation along it
+        | `mu`                      | `Nmu`                       |
 
         Returns an array of shape `Nm_src x Nseg x Nmu`.
         """
-        _, denom, exp_integrals, near_singularity = _get_work_arrays(np.shape(coeffs))
-        np.multiply(mu[:, None], rate[:, :, None, :], out=denom)
-        np.subtract(1, denom, out=denom)
-        np.less(np.abs(denom, out=exp_integrals), 0.01, out=near_singularity)
-        np.multiply(attenuation[:, :, None], exp_start[:, :, None, :], out=exp_integrals)
-        np.subtract(exp_end[:, :, None, :], exp_integrals, out=exp_integrals)
+        denom = 1 - mu[:, None] * rate[:, :, None, :]                                   # (Nm_src, Nseg, Nmu, Nexp)
+        exp_integrals = exp_end[:, :, None, :] - attenuation[:, :, None] * exp_start[:, :, None, :]
         # Near the removable singularity the integral is evaluated through phi1, which is exact at the singularity.
         # Its argument `x` is the rate, per unit `path`, at which the integrand decays back along the path;
         # if `x` is negative the integrand is largest at the start of the segment and is referenced to there.
-        i, s, a, k = np.nonzero(near_singularity)
+        i, s, a, k = np.nonzero(np.abs(denom) < 0.01)
         x = denom[i, s, a, k] * path[s, a]
+        abs_x = np.abs(x)
+        phi1 = np.divide(-np.expm1(-abs_x), abs_x, out=np.ones_like(abs_x), where=abs_x != 0)    # 1 at x = 0
         denom[i, s, a, k] = 1
         exp_integrals /= denom
-        exp_integrals[i, s, a, k] = (path[s, a] * _phi1(np.abs(x))) * np.where(
+        exp_integrals[i, s, a, k] = (path[s, a] * phi1) * np.where(
             x >= 0, exp_end[i, s, k], attenuation[s, a] * exp_start[i, s, k]
         )
         return np.einsum("isak, isak -> isa", coeffs, exp_integrals)
@@ -212,7 +183,7 @@ def _build_IotS(
         cosines `mu` (Nmu,) of one hemisphere and the optical depths `tau`; (Nm, Nmu, Ntau)."""
         upward = mu[0] > 0
         l, t = process_tau(tau)
-        Ntau, Nmu = len(tau), len(mu)
+        Ntau, Nmu = tau.size, mu.size
         abs_mu = np.abs(mu)
 
         # A path along `mu` to `tau` starts at the bottom boundary if upward, else at the top boundary, crosses whole
@@ -235,21 +206,18 @@ def _build_IotS(
         # Coefficients at `mu` of the exponential terms of the source function in each of `layers`, before `amplitudes`.
         # The Fourier modes >= 1 of the source function vanish at mu = +-1.
         Nm_src = min(Nm, Nm_driven) if np.any(abs_mu < 1) else 1
-        asso_leg = _asso_leg_table_by_offset(mu, Nm_src, NLeg)                          # (NLeg, Nm_src, Nmu)
-        asso_leg_even = np.ascontiguousarray(asso_leg[0::2].transpose(1, 2, 0))         # (Nm_src, Nmu, NLeg/2)
-        asso_leg_odd = np.ascontiguousarray(asso_leg[1::2].transpose(1, 2, 0))
-        coeffs = _get_work_arrays((Nm_src, layers.stop - layers.start, Nmu, Nexp))[0]
-        for m in range(0, Nm_src, Ngroup):
-            group = slice(m, min(m + Ngroup, Nm_src))
-            Neven, Nodd = (NLeg - m + 1) // 2, (NLeg - m) // 2
-            even = asso_leg_even[group, None, :, :Neven] @ moments_even[group, layers, :Neven, :]
-            odd = asso_leg_odd[group, None, :, :Nodd] @ moments_odd[group, layers, :Nodd, :]
-            np.add(even, odd, out=coeffs[group, :, :, :N])
-            np.subtract(even, odd, out=coeffs[group, :, :, N:NQuad])
-            if there_is_beam_source:
-                coeffs[group, :, :, NQuad] = (
-                    beam_moments[group, layers, : NLeg - m] @ asso_leg[: NLeg - m, group, :].transpose(1, 0, 2)
-                )
+        asso_leg = _asso_leg_table_by_offset(mu, Nm_src, NLeg)                          # (Nm_src, NLeg, Nmu)
+        asso_leg_even = np.ascontiguousarray(asso_leg[:, 0::2].transpose(0, 2, 1))      # (Nm_src, Nmu, NLeg/2)
+        asso_leg_odd = np.ascontiguousarray(asso_leg[:, 1::2].transpose(0, 2, 1))
+        even = asso_leg_even[:, None, :, :] @ moments_even[:Nm_src, layers, :, :]       # (Nm_src, Nlayers, Nmu, N)
+        odd = asso_leg_odd[:, None, :, :] @ moments_odd[:Nm_src, layers, :, :]
+        coeffs = np.empty((Nm_src, layers.stop - layers.start, Nmu, Nexp))
+        coeffs[:, :, :, :N] = even + odd
+        coeffs[:, :, :, N:NQuad] = even - odd
+        if there_is_beam_source:
+            coeffs[:, :, :, NQuad] = beam_moments[:Nm_src, layers, :] @ asso_leg
+        # Free the intermediates so that they do not add to the memory peak of the integrals
+        del asso_leg_even, asso_leg_odd, even, odd
         coeffs_last = coeffs[:, last_among_layers, :, :]                                # (Nm_src, Ntau, Nmu, Nexp)
 
         # Integrals of the exponential terms of the source function over the whole layers and over the last segments
@@ -276,19 +244,19 @@ def _build_IotS(
         # The polynomial terms of the source function (mode 0); the constant of their antiderivative is such that
         # the antiderivative of the intensity is that of the quadrature solution at the quadrature nodes
         if there_is_iso_source:
-            poly = asso_leg[:, 0, :].T @ poly_moments[layers]                           # (Nlayers, Nmu, Nscoeffs)
+            poly = asso_leg[0].T @ poly_moments[layers]                                 # (Nlayers, Nmu, Nscoeffs)
             poly_whole, poly_last = poly[whole_among_layers], poly[last_among_layers]
-            integrals_whole[0] += _poly_particular_solution(poly_whole, mu, t_whole_end) - attenuation_whole * (
-                _poly_particular_solution(poly_whole, mu, t_whole_start)
+            integrals_whole[0] += _poly_particular_solution(Nscoeffs, poly_whole, mu, t_whole_end) - (
+                attenuation_whole * _poly_particular_solution(Nscoeffs, poly_whole, mu, t_whole_start)
             )
-            integrals_last[0] += _poly_particular_solution(poly_last, mu, t) - attenuation_last * (
-                _poly_particular_solution(poly_last, mu, t_last_start)
+            integrals_last[0] += _poly_particular_solution(Nscoeffs, poly_last, mu, t) - attenuation_last * (
+                _poly_particular_solution(Nscoeffs, poly_last, mu, t_last_start)
             )
             if tau_derivative_order == 1:
-                sources[0] += _poly_tau_derivative(poly_last, t, 0)
+                sources[0] += _poly_tau_derivative(Nscoeffs, poly_last, t, 0)
             elif tau_derivative_order == -1:
-                sources[0] += _poly_tau_derivative(poly_last, t, -1) - mu * (
-                    _poly_particular_solution(poly_last, mu, np.zeros(Ntau))
+                sources[0] += _poly_tau_derivative(Nscoeffs, poly_last, t, -1) - mu * (
+                    _poly_particular_solution(Nscoeffs, poly_last, mu, np.zeros(Ntau))
                 )
 
         # Intensity at the start of the last segment of each path: the intensity which enters the atmosphere and
@@ -311,33 +279,27 @@ def _build_IotS(
             um = mu * um + sources
         return (um * scale_tau[l][:, None] ** tau_derivative_order).transpose(0, 2, 1)
 
-    # Value-keyed cache for the most recent evaluation points, so that calls which only differ in `phi` recompute nothing
-    _cache = {}
-
     def _um(mu, tau, tau_derivative_order, Nm):
-        """`tau`-derivative of order `tau_derivative_order` of the first `Nm` Fourier modes of the (rescaled)
+        """`tau`-derivative of order `tau_derivative_order` of the first `Nm` Fourier modes of the
         intensity at the polar angle cosines `mu` and the optical depths `tau`; (Nm, Nmu, Ntau)."""
-        _check_tau_derivative_order(tau_derivative_order)
+        if tau_derivative_order is True or tau_derivative_order not in (-1, 0, 1):
+            raise ValueError("`tau_derivative_order` must be -1 (antiderivative), 0 or 1 (derivative).")
         if not np.all(np.abs(mu) <= 1):
             raise ValueError("mu values must be between -1 and 1.")
-        if tau_derivative_order == 1 and np.any(np.abs(mu) < 1e-8):
-            raise ValueError("The `tau`-derivative requires `mu` values bounded away from 0 (|mu| >= 1e-8).")
-        if not (
-            _cache
-            and _cache["key"] == (tau_derivative_order, Nm)
-            and np.array_equal(mu, _cache["mu"])
-            and np.array_equal(tau, _cache["tau"])
-        ):
-            # `mu = 0` is evaluated as the limit from below, where the intensity is the source function,
-            # except at the top boundary where it is the boundary condition
-            mu_floored = np.where(np.abs(mu) < 1e-290, -1e-290, mu)
-            um = np.empty((Nm, len(mu), len(tau)))
-            for upward in (True, False):
-                hemisphere = (mu_floored > 0) == upward
-                if np.any(hemisphere):
-                    um[:, hemisphere, :] = _hemisphere_modes(mu_floored[hemisphere], tau, tau_derivative_order, Nm)
-            _cache.update(key=(tau_derivative_order, Nm), mu=np.array(mu, copy=True), tau=np.array(tau, copy=True), um=um)
-        return _cache["um"]
+        # `mu = 0` goes to the downward hemisphere; near 0 the `tau`-derivative also loses accuracy
+        small = np.abs(mu) < 1e-8
+        if np.any(small):
+            warnings.warn(
+                "mu values with |mu| < 1e-8 are evaluated at |mu| = 1e-8 (mu = 0 at -1e-8):"
+                + " the plane-parallel approximation is invalid near horizontal directions."
+            )
+            mu = np.where(small, np.where(mu > 0, 1e-8, -1e-8), mu)
+        um = np.empty((Nm, mu.size, tau.size))
+        for upward in (True, False):
+            hemisphere = (mu > 0) == upward
+            if np.any(hemisphere):
+                um[:, hemisphere, :] = _hemisphere_modes(mu[hemisphere], tau, tau_derivative_order, Nm)
+        return um
 
     # The two intensity functions
     # --------------------------------------------------------------------------------------------------------------------------
@@ -349,8 +311,8 @@ def _build_IotS(
         to switch to the derivative or an antiderivative of this function with respect to `tau`.
         """
         mu = np.atleast_1d(mu)
-        tau = np.atleast_1d(tau)
-        return rescale_factor * np.squeeze(_um(mu, tau, tau_derivative_order, 1)[0])[()]
+        tau = np.atleast_1d(tau)  # `tau` is input-checked in `_um`
+        return np.squeeze(_um(mu, tau, tau_derivative_order, 1)[0])[()]
 
     def u(mu, tau, phi, tau_derivative_order=0, return_Fourier_error=False):
         """
@@ -358,19 +320,24 @@ def _build_IotS(
         Returns an ndarray with axes corresponding to variation with `mu, tau, phi` respectively.
         Pass `tau_derivative_order = 1` or `-1` (defaults to `0`)
         to switch to the derivative or an antiderivative of this function with respect to `tau`.
-        Pass `return_Fourier_error = True` (defaults to `False`) to return the
-        Cauchy / Fourier convergence evaluation (type: float) for the last Fourier term.
+        Pass `return_Fourier_error = True` (defaults to `False`) to also return the
+        Cauchy / Fourier convergence evaluation (type: float) for the last Fourier term,
+        i.e. to return the tuple `(intensity, error)`.
         """
         mu = np.atleast_1d(mu)
-        tau = np.atleast_1d(tau)
+        tau = np.atleast_1d(tau)  # `tau` is input-checked in `_um`
         phi = np.atleast_1d(phi)
         um = _um(mu, tau, tau_derivative_order, NFourier)
         cosines = np.cos(np.arange(NFourier)[:, None] * (phi0 - phi)[None, :])
-        u = (um.reshape(NFourier, -1).T @ cosines).reshape(len(mu), len(tau), len(phi))
+        u = (um.reshape(NFourier, -1).T @ cosines).reshape(mu.size, tau.size, phi.size)
+        upward = mu > 0
+        if reflected_beam_beyond is not None and np.any(upward):
+            # `mu` snapped as in `_um`
+            u[upward] += reflected_beam_beyond(np.maximum(mu[upward], 1e-8), tau, phi, tau_derivative_order)
 
         if return_Fourier_error:
-            return rescale_factor * np.squeeze(u)[()], _Fourier_error(um[-1], cosines[-1], u)
+            return np.squeeze(u)[()], _Fourier_error(um[-1], cosines[-1], u)
         else:
-            return rescale_factor * np.squeeze(u)[()]
+            return np.squeeze(u)[()]
 
     return u0, u

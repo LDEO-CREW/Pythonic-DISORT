@@ -1,6 +1,6 @@
 import numpy as np
 import PythonicDISORT
-from PythonicDISORT.subroutines import generate_diff_act_flux_funcs
+from PythonicDISORT.subroutines import _compare_derivative, generate_diff_act_flux_funcs
 from math import pi
 import pytest
 
@@ -10,7 +10,7 @@ import pytest
 
 # Inhomogeneous 3-layer atmosphere; the optical parameters are identical to those in test Id
 tau_arr = np.array([2, 5, 8])
-NLayers = len(tau_arr)
+NLayers = tau_arr.size
 omega_arr = np.array([0.85, 0.75, 0.6])
 NQuad = 8
 g_per_layer = np.array([0.85, 0.6, 0.2])
@@ -22,13 +22,9 @@ f_arr = Leg_coeffs_all[:, NQuad]
 s_poly_coeffs = np.array([[1, 2, 3], [2, 1, 4], [3, 2, 1]])
 
 # Test points, none of which is on a layer boundary
-tau_test_arr = np.array([0.02, 0.7, 1.95, 2.6, 4.1, 5.3, 6.6, 7.97])
-phi_arr = np.array([0, 1.1, pi, 5])
-
-
-def finite_difference(func, tau, h=1e-4):
-    """Fourth-order central finite difference approximation of the derivative of `func` at `tau`."""
-    return (-func(tau + 2 * h) + 8 * func(tau + h) - 8 * func(tau - h) + func(tau - 2 * h)) / (12 * h)
+rng = np.random.default_rng(0)  # Seed the RNG
+tau_test_arr = rng.uniform(0.01, tau_arr[-1] - 0.01, 8)
+phi_arr = rng.uniform(0, 2 * pi, 4)
 
 
 def compare_derivatives(flux_up, flux_down, u0, u):
@@ -41,8 +37,7 @@ def compare_derivatives(flux_up, flux_down, u0, u):
         lambda tau, *args: u(tau, phi_arr, *args),
         *generate_diff_act_flux_funcs(u0),
     ):
-        derivative = func(tau_test_arr, 1)
-        assert np.allclose(derivative, finite_difference(func, tau_test_arr), rtol=1e-6, atol=1e-8 * np.max(np.abs(derivative)))
+        assert _compare_derivative(func, tau_test_arr) <= 1
 
 
 def test_Da():
@@ -115,7 +110,7 @@ def test_Dc():
 
         net_flux_derivative = flux_up(tau, 1) - np.sum(flux_down(tau, 1), axis=0)
         flux_divergence = (1 - omega_arr[l]) * (Fp_act(tau) + Fm_act(tau) + direct_act_flux - 4 * pi * iso_source)
-        assert np.allclose(net_flux_derivative, flux_divergence, rtol=1e-11, atol=0)
+        assert np.max(np.abs(net_flux_derivative - flux_divergence)) <= 1e-12 * np.max(np.abs(flux_divergence))
 
 
 def test_Dd():
@@ -143,8 +138,8 @@ def test_Dd():
         u0,
         lambda tau, *args: u(tau, phi_arr, *args),
     ):
-        antiderivative = lambda tau: func(tau, -1)
-        assert np.allclose(finite_difference(antiderivative, tau_test_arr), func(tau_test_arr), rtol=1e-6)
+        # The derivative of the antiderivative is the function
+        assert _compare_derivative(lambda tau, tau_derivative_order=0, func=func: func(tau, tau_derivative_order - 1), tau_test_arr) <= 1
 
     # The boolean flag which `tau_derivative_order` replaced is rejected rather than read as the order 1
     with pytest.raises(ValueError):

@@ -1,7 +1,6 @@
 import numpy as np
 import scipy as sc
 from math import pi
-import warnings
 
 
 def prepend(arr, arr_len, value):
@@ -84,7 +83,7 @@ def transform_weights(weights, c, d, a, b):
 
 def calculate_nu(mu, phi, mu_p, phi_p):
     """Calculates the cosine of the scattering angle ``nu`` 
-    between incident angle ``(mu_p, phi_p)`` and scattering angle ``(mu, phi)``.
+    between incident direction ``(mu_p, phi_p)`` and outgoing direction ``(mu, phi)``.
 
     Parameters
     ----------
@@ -140,7 +139,7 @@ def Gauss_Legendre_quad(N, c=0, d=1):
 
 
 def Clenshaw_Curtis_quad(Nphi, c=0, d=(2 * pi)):
-    """Generates Clenshaw-Curtis quadrature zero points and weights for integration from c to d.
+    """Generates Clenshaw-Curtis quadrature nodes and weights for integration from c to d.
 
     Parameters
     ----------
@@ -154,7 +153,7 @@ def Clenshaw_Curtis_quad(Nphi, c=0, d=(2 * pi)):
     Returns
     -------
     array
-        Quadrature zero points.
+        Quadrature nodes.
     array
         Quadrature weights.
 
@@ -285,8 +284,9 @@ def generate_diff_act_flux_funcs(u0):
         Carries ``tau_arr`` as an attribute.
 
     """
+    # If `u0` has attribute `_at_quad_nodes`, set `u0` to those values; otherwise use u0 as-is.
     u0 = getattr(u0, "_at_quad_nodes", u0)
-    N = len(u0(0)) // 2
+    N = u0(0).size // 2
     GL_weights = Gauss_Legendre_quad(N)[1]
 
     # Note that the zeroth axis of the array u0(tau) captures variation with mu
@@ -325,7 +325,7 @@ def Planck(T, WVNM):
     T = np.atleast_1d(T)
     not_zeros_ind = T != 0
     
-    results = np.zeros(len(T))
+    results = np.zeros(T.size)
     if np.sum(not_zeros_ind) > 0:
         results[~not_zeros_ind] = 0
         
@@ -369,10 +369,12 @@ def linear_spline_coefficients(x, y, check_inputs=True):
 
     Parameters
     ----------
-    x : array
+    x : ndarray
         Array of `x` data points.
-    y : array
+    y : ndarray
         Array of `y` data points.
+    check_inputs : optional, bool
+        Check that there are at least 2 points, as many `x` as `y` points, and that `x` is strictly increasing?
 
     Returns
     -------
@@ -382,9 +384,9 @@ def linear_spline_coefficients(x, y, check_inputs=True):
     """
     # Input checks
     if check_inputs:
-        if not len(x) > 1:
+        if not np.size(x) > 1:
             raise ValueError("At least 2 points are required.")
-        if not len(x) == len(y):
+        if not np.size(x) == np.size(y):
             raise ValueError("The number of x and y points must be equal.")
         if not np.all(np.diff(x) > 0):
             raise ValueError("The x values must be sorted in ascending order.")
@@ -425,12 +427,12 @@ def generate_s_poly_coeffs(tau_arr, TEMPER, WVNMLO, WVNMHI, **kwargs):
 
     """
     tau_arr = np.atleast_1d(tau_arr)
-    if not len(TEMPER) == len(tau_arr) + 1:
+    if not np.size(TEMPER) == tau_arr.size + 1:
         raise ValueError(
             "Missing temperature specification at some boundaries / interfaces."
         )
 
-    tau_arr_with_0 = prepend(tau_arr, len(tau_arr), 0)
+    tau_arr_with_0 = prepend(tau_arr, tau_arr.size, 0)
     blackbody_emission_at_each_boundary = sc.integrate.quad_vec(
         lambda WVNM: Planck(TEMPER, WVNM), WVNMLO, WVNMHI, **kwargs
     )[0]
@@ -473,13 +475,15 @@ def generate_emissivity_from_BDRF(N, zeroth_BDRF_Fourier_mode):
 
 
 
-def cache_BDRF_Fourier_modes(N, BDRF_Fourier_modes, mu0=0):
+def cache_BDRF_Fourier_modes(N, BDRF_Fourier_modes, mu0=None):
     """If the same BDRF and number of streams will be used repeatedly,
     consider using this function to cache ``BDRF_Fourier_modes`` and pass
     ``cached_BDRF_Fourier_modes`` to ``pydisort``. It is also possible
     to cache ``BDRF_Fourier_modes`` with respect to a fixed ``mu0``.
     The cache is of the values at the quadrature nodes, which is all that ``pydisort`` requires
     unless ``interpolate_mu=True``; the cached modes evaluate ``BDRF_Fourier_modes`` at any other ``mu``.
+    The modes from the ``2 * N``-th on, which ``pydisort`` never solves for but which singly reflect the direct beam,
+    are cached only with respect to ``mu0``. REVIEW (2026-11-30): the last sentence is new.
 
     Parameters
     ----------
@@ -489,8 +493,10 @@ def cache_BDRF_Fourier_modes(N, BDRF_Fourier_modes, mu0=0):
         BDRF Fourier modes, each a scalar representing a constant function, 
         or a function with arguments ``mu, -mu_p`` of type array
         which output has the same dimensions as the outer product of the two arrays.
-    mu0 : float, optional
-        Cosine of polar angle of the incident beam.
+    mu0 : optional, float
+        Cosine of polar angle of the incident beam, in (0, 1].
+        The default ``None`` means no caching with respect to ``mu0``.
+        REVIEW (2026-11-30): was ``0`` by default, and values outside (0, 1] gave a warning instead of an error.
 
     Returns
     -------
@@ -498,22 +504,31 @@ def cache_BDRF_Fourier_modes(N, BDRF_Fourier_modes, mu0=0):
         Cached BDRF Fourier modes, each a scalar (if the Fourier mode was a scalar)
         or a function with arguments ``mu, -mu_p`` of type array
         which output has the same dimensions as the outer product of the two arrays.
+        The cached values are returned as read-only arrays.
     """
+    if mu0 is not None and not 0 < mu0 <= 1:
+        raise ValueError("`mu0` must be in (0, 1], or None for no caching with respect to `mu0`.")
     mu_arr_pos = Gauss_Legendre_quad(N)[0]
-    cache_mu0 = 0 < mu0 <= 1
-    if not cache_mu0:
-        warnings.warn("No caching with respect to `mu0`.")
+    cache_mu0 = mu0 is not None
 
-    def cache(BDRF_Fourier_mode):
+    def cache(m, BDRF_Fourier_mode):
         if np.isscalar(BDRF_Fourier_mode):
             return BDRF_Fourier_mode
-        at_nodes = BDRF_Fourier_mode(mu_arr_pos, mu_arr_pos)
-        at_mu0 = BDRF_Fourier_mode(mu_arr_pos, np.array([mu0])) if cache_mu0 else None
+        # `pydisort` solves for at most `NQuad = 2 * N` Fourier modes; it uses the modes beyond only at `mu0`
+        # (refer to section 3.2.1 of the Comprehensive Documentation)
+        solvable = m < 2 * N
+        # Read-only copies, so that the cache is shared safely and cannot be altered through what it returns
+        if solvable:
+            at_nodes = np.array(BDRF_Fourier_mode(mu_arr_pos, mu_arr_pos))
+            at_nodes.setflags(write=False)
+        if cache_mu0:
+            at_mu0 = np.array(BDRF_Fourier_mode(mu_arr_pos, np.array([mu0])))
+            at_mu0.setflags(write=False)
 
         def cached_BDRF_Fourier_mode(mu, neg_mup):
             # The cached values if the arguments are those which were cached, else evaluate the mode
             if np.array_equal(mu, mu_arr_pos):
-                if np.array_equal(neg_mup, mu_arr_pos):
+                if solvable and np.array_equal(neg_mup, mu_arr_pos):
                     return at_nodes
                 if cache_mu0 and np.array_equal(neg_mup, [mu0]):
                     return at_mu0
@@ -521,7 +536,7 @@ def cache_BDRF_Fourier_modes(N, BDRF_Fourier_modes, mu0=0):
 
         return cached_BDRF_Fourier_mode
 
-    return [cache(BDRF_Fourier_mode) for BDRF_Fourier_mode in BDRF_Fourier_modes]
+    return [cache(m, BDRF_Fourier_mode) for m, BDRF_Fourier_mode in enumerate(BDRF_Fourier_modes)]
 
 
 
@@ -549,224 +564,27 @@ def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
         raise ValueError("The scale factors must be non-zero.")
     
     Ntransformations, Ncoeffs = np.shape(poly_coeffs)
-    Ncoeffs_arange = np.arange(Ncoeffs)
-    pascal = sc.linalg.pascal(Ncoeffs, kind="upper")
-    pow_for_shifts = np.where(
-        pascal == 0, 0, Ncoeffs_arange[None, :] - Ncoeffs_arange[:, None]
-    )
+    if Ncoeffs == 1:
+        return poly_coeffs
 
-    T = (
-        pascal[None, :, :]
-        * (1 / a_arr)[:, None, None] ** (Ncoeffs_arange[None, None, :])
-        * (-b_arr[:, None, None]) ** pow_for_shifts[None, :, :]
-    )  # Transformation matrix for the polynomial coefficients
+    if Ncoeffs == 2:
+        a_inv = 1 / a_arr
+        return np.stack(
+            [poly_coeffs[:, 0] + (a_inv * -b_arr) * poly_coeffs[:, 1], a_inv * poly_coeffs[:, 1]], axis=1
+        )
 
-    return np.einsum("lij, lj -> li", T, poly_coeffs)
+    else:  # General case, Ncoeffs >= 3 (also works for Ncoeffs = 1 or 2; the unrolled cases are for speed)
+        Ncoeffs_arange = np.arange(Ncoeffs)
+        pascal = sc.linalg.pascal(Ncoeffs, kind="upper")
+        pow_for_shifts = np.triu(Ncoeffs_arange[None, :] - Ncoeffs_arange[:, None])
 
+        T = (
+            pascal[None, :, :]
+            * (1 / a_arr)[:, None, None] ** (Ncoeffs_arange[None, None, :])
+            * (-b_arr[:, None, None]) ** pow_for_shifts[None, :, :]
+        )  # Transformation matrix for the polynomial coefficients
 
-
-# The function is preserved below exactly as it was in version 1.9, commented out. 
-# It relied on the attributes `_mu_arr_pos` and `_NT_data` of the intensity functions, which no longer exist.
-#
-# def interpolate(u, NT_cor=None):
-#     """Polynomial (Barycentric) interpolation with respect to ``mu``. The output
-#     is a function that is continuous and variable in all three arguments: ``mu``, ``tau`` and ``phi``.
-#     Discussed in sections 3.7 and 6.3 of the Comprehensive Documentation.
-#
-#     Parameters
-#     ----------
-#     u or u0 : function
-#         Non-interpolated intensity function as given by ``pydisort``.
-#         Functions from ``pydisort`` carry their quadrature nodes as the attribute ``_mu_arr_pos``.
-#         Any other function with the same arguments is instead evaluated once, at ``tau = 0``
-#         (and ``phi = 0``), to determine ``NQuad``, from which the nodes are recomputed.
-#     NT_cor : optional, None, bool or str
-#         Nakajima-Tanaka (NT) corrections flag which overrides the ``NT_cor`` argument
-#         that was passed to ``pydisort``. Only supported when interpolating the full
-#         intensity function ``u`` as output by ``pydisort`` (not ``u0``). The options are:
-#
-#         - ``None`` (default): no override; interpolate ``u`` exactly as given.
-#         - ``False`` or ``"off"``: interpolate the uncorrected, potentially delta-M scaled intensity,
-#           even if ``pydisort`` was run with ``NT_cor=True``.
-#         - ``True`` or ``"quad"``: apply the NT corrections at the quadrature points and
-#           interpolate the corrected intensity; equivalent to interpolating ``u`` from
-#           ``pydisort`` with ``NT_cor=True``.
-#         - ``"eval"``: interpolate the uncorrected intensity and add the NT corrections
-#           evaluated directly at each ``mu`` evaluation point (like Stamnes' DISORT).
-#           This is generally more accurate than ``"quad"`` and is also cheaper when there
-#           are fewer evaluation points than quadrature points, but it requires
-#           ``|mu| >= 1e-8``.
-#
-#         If ``pydisort`` determined that NT corrections are not applicable (they require a
-#         beam source, delta-M scaling, scattering and a truncated phase function), the
-#         ``True / "quad"`` and ``"eval"`` options reduce to ``"off"``. The string options
-#         ``"quad"`` and ``"eval"`` issue a warning when this happens, whereas the boolean
-#         ``True`` reduces silently, mirroring how ``pydisort`` itself behaves when
-#         ``NT_cor=True``.
-#
-#     Returns
-#     -------
-#     u_interpol : function
-#         Intensity function with arguments ``(mu, tau, phi)`` (for ``u``)
-#         or ``(mu, tau)`` (for ``u0``) each an array or scalar.
-#         Returns an ndarray with axes corresponding to variation with each argument in the same order.
-#         Pass ``is_antiderivative_wrt_tau = True`` (defaults to ``False``)
-#         to switch to an antiderivative of this function with respect to ``tau``.
-#         Pass ``return_Fourier_error = True`` (defaults to ``False``; only for ``u``) to return the
-#         Cauchy / Fourier convergence evaluation (type: float) for the last Fourier term.
-#         Carries ``tau_arr`` as an attribute if ``u`` does.
-#
-#     """
-#     # --------------------------------------------------------------------------------------------------
-#     add_corrections_at = None
-#     if NT_cor is not None:
-#         NT_mode = {False: "off", "off": "off", True: "quad", "quad": "quad", "eval": "eval"}.get(NT_cor)
-#         if NT_mode is None:
-#             raise ValueError(
-#                 '`NT_cor` must be one of None, False/"off", True/"quad", or "eval".'
-#             )
-#
-#         NT_data = getattr(u, "_NT_data", None)
-#         if NT_data is None:
-#             raise ValueError(
-#                 "The `NT_cor` options of this subroutine require the full intensity function `u`"
-#                 + " as output by `pydisort` (in particular, they are unsupported for `u0`)."
-#             )
-#         corrections_available = NT_data["corrections_available"]
-#         NT_corrections_at_mu = NT_data["corrections_at_mu"]
-#
-#         # The string options explicitly request corrections, so warn if they are inapplicable;
-#         # the boolean options instead mirror `pydisort`'s own silent behavior (see the docstring)
-#         if NT_cor in ("quad", "eval") and not corrections_available:
-#             warnings.warn(
-#                 'NT corrections were requested through `interpolate` (`NT_cor="'
-#                 + NT_cor
-#                 + '"`) but are not applicable to this `pydisort` solution: they require'
-#                 + " a beam source (`I0 > 0`), delta-M scaling (`f_arr > 0`), scattering"
-#                 + " (`omega_arr > 0`) and a truncated phase function (`NLeg < NLeg_all`)."
-#                 + " Proceeding without corrections."
-#             )
-#
-#         # Interpolate the uncorrected `u_star` and add any corrections to it, unless `u` is already
-#         # corrected at the quadrature points as requested (`pydisort` was run with `NT_cor=True`)
-#         if not (NT_mode == "quad" and NT_data["NT_cor_applied"]):
-#             if NT_data["NT_cor_applied"]:
-#                 u = NT_data["u_star"]
-#             if NT_mode != "off" and corrections_available:
-#                 add_corrections_at = NT_mode
-#     # --------------------------------------------------------------------------------------------------
-#
-#     # Functions from `pydisort` carry their upper hemisphere quadrature nodes as `_mu_arr_pos`;
-#     # only for other functions are the nodes recomputed, after an evaluation to find `NQuad`
-#     mu_arr_pos = getattr(u, "_mu_arr_pos", None)
-#     if mu_arr_pos is None:
-#         # A bit of spaghetti code here, but this works even if `u` is actually `u0` because
-#         # in that case the second argument is `is_antiderivative_wrt_tau`.
-#         mu_arr_pos = Gauss_Legendre_quad(len(u(0, 0)) // 2)[0]
-#     N = len(mu_arr_pos)
-#
-#     if add_corrections_at == "quad":
-#         mu_arr = np.concatenate([mu_arr_pos, -mu_arr_pos])
-#
-#     u_pos_interpol = sc.interpolate.BarycentricInterpolator(mu_arr_pos)
-#     u_neg_interpol = sc.interpolate.BarycentricInterpolator(-mu_arr_pos)
-#
-#     # Value-keyed cache for the most recent (tau, phi, is_antideriv) -> u_cache.
-#     # Hits when the user makes multiple `mu` calls with the same (tau, phi); otherwise re-evaluates `u`.
-#     # Only used on the simple-return path (skipped when the Fourier error is requested).
-#     _cache = [None, None, None, None]  # [tau_copy, phi_copy, is_antideriv, u_cache]
-#
-#     # Identity tokens for the data most recently loaded into each interpolator;
-#     # they skip the redundant `set_yi` when the interpolator already holds `u_cache` (cache hits)
-#     _yi_token = [None, None]
-#
-#     argcount = u.__code__.co_argcount
-#     if argcount == 4: # Function is `u` instead of `u0`
-#         def u_interpol(mu, tau, phi, is_antiderivative_wrt_tau=False, return_Fourier_error=False):
-#             if not np.all(np.abs(mu) <= 1):
-#                 raise ValueError("mu values must be between -1 and 1.")
-#
-#             mu = np.atleast_1d(mu)
-#
-#             if return_Fourier_error:
-#                 u_cache, Fourier_error = u(tau, phi, is_antiderivative_wrt_tau, True)
-#                 if add_corrections_at == "quad":
-#                     u_cache = u_cache + NT_corrections_at_mu(
-#                         mu_arr, tau, phi, is_antiderivative_wrt_tau
-#                     ).reshape(np.shape(u_cache))
-#             elif (_cache[3] is not None and is_antiderivative_wrt_tau == _cache[2]
-#                   and np.array_equal(tau, _cache[0]) and np.array_equal(phi, _cache[1])):
-#                 u_cache = _cache[3]
-#             else:
-#                 u_cache = u(tau, phi, is_antiderivative_wrt_tau)
-#                 if add_corrections_at == "quad":
-#                     u_cache = u_cache + NT_corrections_at_mu(
-#                         mu_arr, tau, phi, is_antiderivative_wrt_tau
-#                     ).reshape(np.shape(u_cache))
-#                 _cache[:] = [np.array(tau, copy=True), np.array(phi, copy=True),
-#                              is_antiderivative_wrt_tau, u_cache]
-#
-#             results = np.empty((len(mu),) + np.shape(u_cache)[1:])
-#             mask_pos = mu > 0
-#             mask_else = ~mask_pos
-#
-#             if np.any(mask_pos):
-#                 if _yi_token[0] is not u_cache:
-#                     u_pos_interpol.set_yi(u_cache[:N])
-#                     _yi_token[0] = u_cache
-#                 results[mask_pos] = u_pos_interpol(mu[mask_pos])
-#             if np.any(mask_else):
-#                 if _yi_token[1] is not u_cache:
-#                     u_neg_interpol.set_yi(u_cache[N:])
-#                     _yi_token[1] = u_cache
-#                 results[mask_else] = u_neg_interpol(mu[mask_else])
-#
-#             if add_corrections_at == "eval":
-#                 results += NT_corrections_at_mu(
-#                     mu, tau, phi, is_antiderivative_wrt_tau
-#                 ).reshape(np.shape(results))
-#
-#             if return_Fourier_error:
-#                 return np.squeeze(results)[()], Fourier_error
-#             else:
-#                 return np.squeeze(results)[()]
-#
-#     elif argcount == 2: # Function is u0 instead of u
-#         def u_interpol(mu, tau, is_antiderivative_wrt_tau=False):
-#             if not np.all(np.abs(mu) <= 1):
-#                 raise ValueError("mu values must be between -1 and 1.")
-#
-#             mu = np.atleast_1d(mu)
-#
-#             if (_cache[3] is not None and is_antiderivative_wrt_tau == _cache[2]
-#                   and np.array_equal(tau, _cache[0])):
-#                 u_cache = _cache[3]
-#             else:
-#                 u_cache = u(tau, is_antiderivative_wrt_tau)
-#                 _cache[:] = [np.array(tau, copy=True), None, is_antiderivative_wrt_tau, u_cache]
-#
-#             results = np.empty((len(mu),) + np.shape(u_cache)[1:])
-#             mask_pos = mu > 0
-#             mask_else = ~mask_pos
-#
-#             if np.any(mask_pos):
-#                 if _yi_token[0] is not u_cache:
-#                     u_pos_interpol.set_yi(u_cache[:N])
-#                     _yi_token[0] = u_cache
-#                 results[mask_pos] = u_pos_interpol(mu[mask_pos])
-#             if np.any(mask_else):
-#                 if _yi_token[1] is not u_cache:
-#                     u_neg_interpol.set_yi(u_cache[N:])
-#                     _yi_token[1] = u_cache
-#                 results[mask_else] = u_neg_interpol(mu[mask_else])
-#
-#             return np.squeeze(results)[()]
-#     else:
-#         raise ValueError("This subroutine can only interpolate u or u0.")
-#
-#     if hasattr(u, "tau_arr"):
-#         u_interpol.tau_arr = u.tau_arr
-#     return u_interpol
+        return np.einsum("lij, lj -> li", T, poly_coeffs)
 
 
 
@@ -806,89 +624,39 @@ def to_diag_ordered_form(A, Nsuperdiags, Nsubdiags):
     )
 
 
+
+def compute_Chapman_factors(mu0, radii_arr):
+    """Compute Chapman factors of the direct beam in a spherical atmosphere, for the pseudo-spherical correction.
+    Refer to section 4.2 of the Comprehensive Documentation.
     
-def _check_tau_derivative_order(tau_derivative_order):
-    """Validates the ``tau_derivative_order`` argument of the output functions of ``pydisort``."""
-    # `True == 1` in Python, so the `True` of the boolean flag which this argument replaced must not be read as 1
-    if tau_derivative_order is True or tau_derivative_order not in (-1, 0, 1):
-        raise ValueError("`tau_derivative_order` must be -1 (antiderivative), 0 or 1 (derivative).")
+    Parameters
+    ----------
+    mu0 : float
+        Cosine of polar angle of the incident beam.
+    radii_arr : array
+        Distance of each layer boundary from the centre of the planet, from the top boundary to the
+        bottom boundary (``NLayers + 1`` values), in any unit of length for pseudo-spherical correction.
 
-
-
-def _poly_tau_derivative(coeffs, tau, order):
-    """The ``order``-th derivative (an antiderivative if ``order`` is -1) of polynomials in tau, each evaluated
-    at its own value of tau. The exponentials in tau of the solution are instead differentiated by
-    multiplying each by its rate to the power of ``order``.
-
-    Arguments of _poly_tau_derivative
-    |    Variable    |              Shape              |
-    | -------------- | ------------------------------- |
-    | ``coeffs``     | ``Ntau x ... x Ncoeffs``        | Arranged from lowest order term to highest
-    | ``tau``        | ``Ntau``                        |
-    | ``order``      | scalar                          |
-
-    Returns an array of shape ``Ntau x ...``.
+    Returns
+    -------
+    2darray
+        Chapman factors. Entry [i, j] is the ratio of the slant path to the vertical path across layer j for the beam which
+        reaches the bottom of layer i at the polar angle arccos(``mu0``); it is zero if layer j is below layer i.
     """
-    p = np.arange(np.shape(coeffs)[-1])
-    # The derivative of tau^p is p! / (p - order)! * tau^(p - order), which is zero if order > p
-    monomials = (
-        sc.special.gamma(p + 1) * sc.special.rgamma(p + 1 - order) * tau[:, None] ** np.maximum(p - order, 0)
+    NLayers = np.shape(radii_arr)[0] - 1  # This relationship with `NLayers` is verified in `pydisort`
+    # The Chapman factors do not depend on the unit of length, so the radii are scaled by the top (largest) radius
+    # to lie in (0, 1], which prevents overflow when they are squared or summed below
+    radii_arr = radii_arr / radii_arr[0]
+    # The beam which reaches the bottom of layer i is closest to the centre of the planet at the distance `closest[i]`,
+    # and it crosses the boundary of radius r at the distance sqrt(r^2 - closest[i]^2) along the beam from that point
+    closest = np.sqrt(1 - mu0 * mu0) * radii_arr[1:]    # (NLayers,)
+    along_beam = np.sqrt(                            # (NLayers, NLayers + 1)
+        np.maximum(
+            (radii_arr[None, :] - closest[:, None])
+            * (radii_arr[None, :] + closest[:, None]),
+            0,
+        )
     )
-    return np.einsum("t...p, tp -> t...", coeffs, monomials)
-
-
-
-def _mathscr_v_coeffs(s_poly_coeffs, G, K, G_inv_mu_inv):
-    """Polynomial coefficients of the particular solution for isotropic internal sources,
-    arranged from lowest order term to highest. Refer to section 3.6.1 of the Comprehensive Documentation.
-    The polynomials are in the same (delta-scaled) tau as ``s_poly_coeffs``
-    and are evaluated by ``_poly_tau_derivative``.
-
-    Arguments of _mathscr_v_coeffs
-    |      Variable       |           Shape           |
-    | ------------------- | ------------------------- |
-    | ``s_poly_coeffs``   | ``NLayers x Nscoeffs``    |
-    | ``G``               | ``NLayers x NQuad x NQuad`` |
-    | ``K``               | ``NLayers x NQuad``       |
-    | ``G_inv_mu_inv``    | ``NLayers x NQuad``       | Inverse of eigenvector matrix @ (1 / ``mu_arr``)
-
-    Returns an array of shape ``NLayers x NQuad x Nscoeffs``.
-    """
-    Nscoeffs = np.shape(s_poly_coeffs)[1]
-    if Nscoeffs > 10:
-        warnings.warn("`Nscoeffs` is large and may cause instability.")
-
-    # Coefficient of tau^q in the p-th derivative of the source polynomial; (NLayers, p, q)
-    p = np.arange(Nscoeffs)[:, None]
-    q = np.arange(Nscoeffs)[None, :]
-    factorials = sc.special.factorial(np.arange(2 * Nscoeffs))
-    source_derivs = np.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * (factorials[p + q] / factorials[q])
-
-    K_inv_powers = (1 / K)[:, :, None] ** (np.arange(Nscoeffs) + 1)                 # (NLayers, NQuad, p)
-    return G @ (G_inv_mu_inv[:, :, None] * (K_inv_powers @ source_derivs))
-
-
-
-def _Chapman_factors(mu0, radii_arr):
-    """Chapman factors of the direct beam in a spherical atmosphere, for the pseudo-spherical correction.
-    Entry [l, n] is the ratio of the slant path to the vertical path across layer n for the beam which
-    reaches the bottom of layer l at the polar angle arccos(``mu0``); it is zero if layer n is below layer l.
-    Their product with the optical thicknesses of the layers is therefore the slant optical depth of the
-    direct beam at the bottom of each layer. Refer to section 4.2 of the Comprehensive Documentation.
-
-    Arguments of _Chapman_factors
-    |    Variable    |      Shape      |
-    | -------------- | --------------- |
-    | ``mu0``        | scalar          |
-    | ``radii_arr``  | ``NLayers + 1`` | Distance of each layer boundary from the centre of the planet, top to bottom
-
-    Returns an array of shape ``NLayers x NLayers``.
-    """
-    NLayers = len(radii_arr) - 1
-    # The beam which reaches the bottom of layer l is closest to the centre of the planet at the distance `closest[l]`,
-    # and it crosses the boundary of radius r at the distance sqrt(r^2 - closest[l]^2) along the beam from that point
-    closest = np.sqrt(1 - mu0**2) * radii_arr[1:]                                              # (NLayers,)
-    along_beam = np.sqrt(np.maximum(radii_arr[None, :] ** 2 - closest[:, None] ** 2, 0))       # (NLayers, NLayers + 1)
     # The slant path across a layer is the difference of `along_beam` between its boundaries and the vertical path
     # is the difference of their radii; the ratio is written as below to avoid subtracting nearly equal numbers
     return np.divide(
@@ -897,6 +665,69 @@ def _Chapman_factors(mu0, radii_arr):
         out=np.zeros((NLayers, NLayers)),
         where=np.tri(NLayers, dtype=bool),
     )
+
+
+
+def _poly_tau_derivative(Ncoeffs, coeffs, tau, order):
+    """The ``order``-th derivative (an antiderivative if ``order`` is -1) of polynomials in tau, each evaluated
+    at its own value of tau. The exponentials in tau of the solution are instead differentiated by
+    multiplying each by its rate to the power of ``order``.
+
+    Arguments of _poly_tau_derivative
+    |    Variable    |              Shape              |
+    | -------------- | ------------------------------- |
+    | ``Ncoeffs``    | scalar                          |
+    | ``coeffs``     | ``Ntau x Nrows x Ncoeffs``      | Arranged from lowest order term to highest
+    | ``tau``        | ``Ntau``                        |
+    | ``order``      | scalar                          |
+
+    Returns an array of shape ``Ntau x Nrows``.
+    """
+    p = np.arange(Ncoeffs)  # Unrolling the Ncoeffs=1 and 2 cases will result in verboseness for minimal speed gain
+    # The derivative of tau^p is p! / (p - order)! * tau^(p - order), which is zero if order > p
+    monomials = (
+        sc.special.gamma(p + 1) * sc.special.rgamma(p + 1 - order) * tau[:, None] ** np.maximum(p - order, 0)
+    )
+    return (coeffs @ monomials[:, :, None])[:, :, 0]
+
+
+
+def _mathscr_v_coeffs(Nscoeffs, s_poly_coeffs, G, K, G_inv_mu_inv):
+    """Polynomial coefficients of the particular solution for isotropic internal sources,
+    arranged from lowest order term to highest. Refer to section 3.6.1 of the Comprehensive Documentation.
+    The polynomials are in the same (delta-scaled) tau as ``s_poly_coeffs``
+    and are evaluated by ``_poly_tau_derivative``.
+
+    Arguments of _mathscr_v_coeffs
+    |      Variable       |            Shape            |
+    | ------------------- | --------------------------- |
+    | ``Nscoeffs``        | scalar                      |
+    | ``s_poly_coeffs``   | ``NLayers x Nscoeffs``      |
+    | ``G``               | ``NLayers x NQuad x NQuad`` |
+    | ``K``               | ``NLayers x NQuad``         |
+    | ``G_inv_mu_inv``    | ``NLayers x NQuad``         | Inverse of eigenvector matrix @ (1 / ``mu_arr``)
+
+    Returns an array of shape ``NLayers x NQuad x Nscoeffs``.
+    """
+    if Nscoeffs == 1:
+        s0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1), broadcasts along NQuad
+        return G @ (G_inv_mu_inv * (s0 / K))[:, :, None]
+
+    if Nscoeffs == 2:
+        s0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1)
+        s1 = s_poly_coeffs[:, 1:2]  # (NLayers, 1)
+        K_inv = 1 / K
+        B = np.stack([G_inv_mu_inv * K_inv * (s0 + s1 * K_inv), G_inv_mu_inv * (s1 * K_inv)], axis=-1)
+        return G @ B
+
+    else:  # General case, Nscoeffs >= 3 (also works for Nscoeffs = 1 or 2; the unrolled cases are for speed)
+        p = np.arange(Nscoeffs)[:, None]
+        q = np.arange(Nscoeffs)[None, :]
+        factorials = sc.special.factorial(np.arange(2 * Nscoeffs))
+        source_derivs = np.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * (factorials[p + q] / factorials[q])
+
+        K_inv_powers = (1 / K)[:, :, None] ** (np.arange(Nscoeffs) + 1)                 # (NLayers, NQuad, p)
+        return G @ (G_inv_mu_inv[:, :, None] * (K_inv_powers @ source_derivs))
 
 
 
@@ -917,120 +748,170 @@ def _Fourier_error(um_last, cos_last, u):
             np.abs(um_last[:, :, None] * cos_last[None, None, :]),
             u_abs,
             out=np.zeros_like(u_abs),
-            where=u_abs > 1e-8,
+            where=u_abs > 1e-8 * np.max(u_abs),
         )
     )
 
 
 
-def _compare(results, mu_to_compare, reorder_mu, flux_up, flux_down, u=None):
-    """Performs pointwise comparisons between results from Stamnes' DISORT,
-    which are stored in ``.npz`` files, against results from PythonicDISORT. Used in our PyTests.
-    See the ``*_test`` Jupyter Notebooks to see how this function is used and the arguments that go into it.
-    
+def _add_random_test_points(umu, phi, utau, tau_BoA, case):
+    """Adds the top and bottom (``tau_BoA``) of the atmosphere, 8 random polar angles, 4 random azimuthal angles and
+    4 random optical depths to the test points (``umu``, ``phi``, ``utau``) at which our ``*_test`` Jupyter Notebooks
+    compare PythonicDISORT against Stamnes' DISORT. The random numbers are seeded by the name of the test ``case``.
+    Returns the three arrays, with ``umu`` and ``utau`` in increasing order as Stamnes' DISORT requires.
+    REVIEW (test restyle 2026-11-30): new. REVIEW (2026-11-30, evaluation inputs): adds the top and bottom of the
+    atmosphere; 8, 4 and 4 random points instead of 4, 2 and 2.
+
     """
-    # Load saved results from Stamnes' DISORT
-    flup = results["flup"]
-    rfldn = results["rfldn"]
-    rfldir = results["rfldir"]
+    rng = np.random.default_rng(list(case.encode()))
+    utau = np.concatenate([utau, [0, tau_BoA], rng.uniform(0, tau_BoA, 4)])
+    # Stamnes' DISORT moves optical depths within 1e-4 of the bottom of the atmosphere to the bottom
+    utau[tau_BoA - utau <= 1e-4] = tau_BoA
+    return (
+        np.sort(np.concatenate([umu, rng.uniform(-1, 1, 8)])),
+        np.concatenate([phi, rng.uniform(0, 2 * pi, 4)]),
+        np.unique(utau),
+    )
+
+
+
+def _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu):
+    """Pointwise comparisons of PythonicDISORT against Stamnes' DISORT, whose results are in the dictionary
+    ``results`` (keys ``utau``, ``phi``, ``umu``, ``flup``, ``rfldn``, ``rfldir``, ``dfdt``, ``uu_nodes`` and ``uu``).
+    Used in our PyTests and ``*_test`` Jupyter Notebooks. Pass ``None`` for ``flux_up`` and ``flux_down``,
+    ``u`` or ``u_at_mu`` (``interpolate_mu=True``) to skip the fluxes and their tau-derivative, the intensities
+    at the quadrature nodes or the intensities at the polar angles ``umu``. The tau-derivative is skipped if
+    ``results`` has no ``dfdt``. NaN values of Stamnes' DISORT mark excluded points, which are skipped and counted.
+    At each point the tolerance is the larger of ``1e-3`` (fluxes) or ``1e-2`` (the tau-derivative of the net flux,
+    as in the tests of Stamnes' DISORT, and intensities) times the value of Stamnes' DISORT and ``min(1e-3, 1e-4 * S)``,
+    where ``S`` is the largest absolute value of Stamnes' DISORT among the fluxes (also for their tau-derivative),
+    or among the intensities of that set.
+    Prints and returns the largest difference divided by the tolerance for each output; the test passes if none exceeds 1.
+    REVIEW (test restyle 2026-11-30): replaces the former ``_compare``; see section 6.4 of the Comprehensive Documentation.
+    REVIEW (2026-11-30, evaluation inputs): compares the tau-derivative of the net flux (``dfdt``) too.
+
+    """
+    groups = []  # Each with its S and {output: (relative tolerance, PythonicDISORT, Stamnes' DISORT)}
+    utau = results["utau"]
+    if flux_up is not None:
+        fluxes = (results["flup"], results["rfldn"], results["rfldir"])
+        group = {
+            "upward flux": (1e-3, flux_up(utau), results["flup"]),
+            "diffuse downward flux": (1e-3, flux_down(utau)[0], results["rfldn"]),
+            "direct flux": (1e-3, flux_down(utau)[1], results["rfldir"]),
+        }
+        if "dfdt" in results:
+            # The net flux of Stamnes' DISORT includes the direct beam and is upward minus downward
+            group["net flux derivative"] = (1e-2, flux_up(utau, 1) - np.sum(flux_down(utau, 1), axis=0), results["dfdt"])
+        groups.append((max(np.max(np.abs(flux)) for flux in fluxes), group))
     if u is not None:
+        # Stamnes' DISORT orders the quadrature nodes from smallest to largest
+        uu_nodes = results["uu_nodes"]
+        groups.append((np.nanmax(np.abs(uu_nodes)), {
+            "intensity at the quadrature nodes": (1e-2, u(utau, results["phi"])[np.argsort(mu_arr)], uu_nodes),
+        }))
+    if u_at_mu is not None:
         uu = results["uu"]
+        groups.append((np.nanmax(np.abs(uu)), {
+            "intensity at other polar angles": (1e-2, np.reshape(u_at_mu(results["umu"], utau, results["phi"]), uu.shape), uu),
+        }))
 
-    # Load comparison points
-    tau_test_arr = results["tau_test_arr"]
-    if u is not None:
-        phi_arr = results["phi_arr"]
+    diffs = {}
+    for S, group in groups:
+        threshold = min(1e-3, 1e-4 * S)
+        for name, (rtol, ours, theirs) in group.items():
+            diff = np.abs(ours - theirs)
+            tol = np.maximum(rtol * np.abs(theirs), threshold)
+            # The tolerance is zero only where Stamnes' DISORT is zero throughout the group
+            ratio = np.divide(diff, tol, out=np.where(diff > 0, np.inf, 0.0), where=tol > 0)
+            excluded = np.isnan(theirs)
+            diffs[name] = np.max(np.where(excluded, 0, ratio))
+            print(f"{name}: max difference / tolerance = {diffs[name]:.2e}"
+                  + (f" ({np.count_nonzero(excluded)} values excluded)" if np.any(excluded) else ""))
+    return diffs
 
-    # Perform and print the comparisons
-    # --------------------------------------------------------------------------------------------------
-    print("Max pointwise differences")
-    print()
 
-    # Upward (diffuse) fluxes
-    print("Upward (diffuse) fluxes")
-    diff_flux_up = np.abs(flup - flux_up(tau_test_arr))
-    ratio_flux_up = np.divide(
-        diff_flux_up,
-        flup,
-        out=np.zeros_like(diff_flux_up),
-        where=(flup != 0),
-    )
-    print("Difference =", np.max(diff_flux_up))
-    print("Difference ratio =", np.max(ratio_flux_up))
-    print()
 
-    # Downward (diffuse) fluxes
-    print("Downward (diffuse) fluxes")
-    diff_flux_down_diffuse = np.abs(rfldn - flux_down(tau_test_arr)[0])
-    ratio_flux_down_diffuse = np.divide(
-        diff_flux_down_diffuse,
-        rfldn,
-        out=np.zeros_like(diff_flux_down_diffuse),
-        where=(rfldn != 0),
-    )
-    print("Difference =", np.max(diff_flux_down_diffuse))
-    print(
-        "Difference ratio =",
-        np.max(ratio_flux_down_diffuse),
-    )
-    print()
+def _compare_antiderivative(func, tau_arr):
+    """The integral of ``func`` over each layer (``tau_arr``: the optical depths of the layer bottoms) from its
+    antiderivative (``tau_derivative_order=-1``) against adaptive quadrature with relative accuracy ``1e-12``.
+    ``func`` takes ``tau`` and optionally ``tau_derivative_order``. Used in our PyTests.
+    Returns the largest difference divided by the tolerance, ``1e-10`` times the largest integral;
+    the test passes if it does not exceed 1.
+    REVIEW (test restyle 2026-11-30): new.
 
-    # Direct (downward) fluxes
-    print("Direct (downward) fluxes")
-    diff_flux_down_direct = np.abs(rfldir - flux_down(tau_test_arr)[1])
-    ratio_flux_down_direct = np.divide(
-        diff_flux_down_direct,
-        rfldir,
-        out=np.zeros_like(diff_flux_down_direct),
-        where=(rfldir != 0),
-    )
-    print("Difference =", np.max(diff_flux_down_direct))
-    print(
-        "Difference ratio =",
-        np.max(ratio_flux_down_direct),
-    )
-    print()
-    
-    if u is not None:
-        # Intensity
-        u_cache = u(tau_test_arr, phi_arr)[reorder_mu].reshape(np.shape(uu))
-        diff = np.abs(uu - u_cache)[mu_to_compare]
-        diff_ratio = np.divide(
-            diff,
-            uu[mu_to_compare],
-            out=np.zeros_like(diff),
-            where=(uu[mu_to_compare] != 0),
-        )
-        max_diff_tau_index = np.argmax(np.max(np.max(diff, axis=0), axis=1))
-        max_ratio_tau_index = np.argmax(np.max(np.max(diff_ratio, axis=0), axis=1))
-        
-        diff_tau_pt = tau_test_arr[max_diff_tau_index]
-        ratio_tau_pt = tau_test_arr[max_ratio_tau_index]
-        print("Intensities")
-        print()
-        print("At tau = " + str(diff_tau_pt))
-        print("Max pointwise difference =", np.max(diff[:, max_diff_tau_index, :]))
-        print("At tau = " + str(ratio_tau_pt))
-        print("Max pointwise difference ratio =", np.max(diff_ratio[:, max_ratio_tau_index, :]))
-        print()
+    """
+    tau_arr = np.atleast_1d(tau_arr)
+    tops = np.concatenate([[0], np.nextafter(tau_arr[:-1], np.inf)])  # Just inside each layer
+    integrals = np.array([func(bottom, -1) - func(top, -1) for top, bottom in zip(tops, tau_arr)])
+    refs = np.array([sc.integrate.quad_vec(func, top, bottom, epsabs=0, epsrel=1e-12)[0] for top, bottom in zip(tops, tau_arr)])
+    diff, tol = np.max(np.abs(integrals - refs)), 1e-10 * np.max(np.abs(refs))
+    return diff / tol if tol > 0 else np.inf if diff > 0 else 0.0  # The tolerance is zero only if every integral is
 
-        return (
-            diff_flux_up,
-            ratio_flux_up,
-            diff_flux_down_diffuse,
-            ratio_flux_down_diffuse,
-            diff_flux_down_direct,
-            ratio_flux_down_direct,
-            diff,
-            diff_ratio,
-        )
-    
-    else:
-        return (
-            diff_flux_up,
-            ratio_flux_up,
-            diff_flux_down_diffuse,
-            ratio_flux_down_diffuse,
-            diff_flux_down_direct,
-            ratio_flux_down_direct,
-        )
+
+
+def _compare_derivative(func, tau):
+    """The derivative of ``func`` (``tau_derivative_order=1``) at ``tau`` against fourth-order central finite
+    differences with step ``1e-4``, which must not cross a layer boundary.
+    ``func`` takes ``tau`` and optionally ``tau_derivative_order``. Used in our PyTests.
+    Returns the largest difference divided by the tolerance, ``1e-9`` times the largest derivative;
+    the test passes if it does not exceed 1.
+    REVIEW (test restyle 2026-11-30): new, from the former ``finite_difference`` of ``D_test.py``.
+
+    """
+    h = 1e-4
+    finite_difference = (-func(tau + 2 * h) + 8 * func(tau + h) - 8 * func(tau - h) + func(tau - 2 * h)) / (12 * h)
+    derivative = func(tau, 1)
+    diff, tol = np.max(np.abs(derivative - finite_difference)), 1e-9 * np.max(np.abs(derivative))
+    return diff / tol if tol > 0 else np.inf if diff > 0 else 0.0  # The tolerance is zero only if every derivative is
+
+
+
+def _plot_TOA_upward_intensity(u_at_mu, mu0, phi0, title):
+    """Polar plot of the upward intensity at the top of the atmosphere, from the intensity function ``u_at_mu``
+    of ``pydisort`` with ``interpolate_mu=True``, marking ``(phi0, mu0)`` if ``mu0 > 0``.
+    Used in our ``*_test`` Jupyter Notebooks.
+    REVIEW (test restyle 2026-11-30): new.
+
+    """
+    import matplotlib.pyplot as plt  # matplotlib is a dependency of the notebooks only
+
+    mu_plot = np.linspace(0.02, 1, 50)
+    phi_plot = np.linspace(0, 2 * pi, 73)
+    PHI, MU = np.meshgrid(phi_plot, mu_plot)
+    fig, ax = plt.subplots(figsize=(9, 6), subplot_kw={"projection": "polar"})
+    _cf = ax.contourf(PHI, MU, u_at_mu(mu_plot, 0, phi_plot), levels=20)
+    if mu0 > 0:
+        ax.plot(phi0, mu0, "o", color="red", label=r"$(\phi_0, \mu_0)$")
+        ax.legend(loc="upper right", bbox_to_anchor=(1.35, 1.1))
+    ax.set_rlim(1.0, 0.0)
+    ax.set_xlabel(r"$\phi$")
+    ax.text(1, 0.75, r"$\mu$", transform=ax.transAxes, rotation=0, ha="center", va="center")
+    fig.colorbar(_cf, ax=ax, pad=0.10)
+    ax.set_title(title)
+    plt.show()
+
+
+
+def _plot_intensity_against_mu(u_at_mu, tau, phi, umu, uu, title):
+    """The intensity at the optical depth ``tau`` against the polar angle, at each azimuthal angle of ``phi``,
+    from the intensity function ``u_at_mu`` of ``pydisort`` with ``interpolate_mu=True``, and that of
+    Stamnes' DISORT ``uu`` (axes: ``umu``, ``phi``) at the polar angles ``umu``.
+    Used in our ``*_test`` Jupyter Notebooks.
+    REVIEW (test restyle 2026-11-30): new, from the former ``plot_intensity`` of ``IotS_test.ipynb``.
+
+    """
+    import matplotlib.pyplot as plt  # matplotlib is a dependency of the notebooks only
+
+    mu_plot = np.concatenate([-np.linspace(1, 0.01, 100), np.linspace(0.01, 1, 100)])
+    values = u_at_mu(mu_plot, tau, phi)
+    fig, ax = plt.subplots(figsize=(9, 5))
+    for j in range(phi.size):
+        ax.plot(mu_plot, values[:, j], color=f"C{j}", label=rf"$\phi = {phi[j]:.3g}$")
+        ax.plot(umu, uu[:, j], "o", color=f"C{j}", fillstyle="none")
+    ax.plot([], [], "ko", fillstyle="none", label="Stamnes' DISORT")
+    ax.set_xlabel(r"$\mu$")
+    ax.set_ylabel("Intensity")
+    ax.set_title(title + rf" at $\tau = {tau:.3g}$")
+    ax.legend()
+    plt.show()
