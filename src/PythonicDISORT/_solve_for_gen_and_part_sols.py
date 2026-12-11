@@ -19,12 +19,11 @@ def _asso_leg_recurrence_coeffs(NFourier, NLeg):
     c1[:2] = c2[:2] = 0
     c1[ells >= NLeg] = 0
     c2[ells >= NLeg] = 0
-    # Diagonal seeds Pbar_m^m = -sqrt((2m - 1) / (2m)) * sqrt(1 - x^2) * Pbar_{m-1}^{m-1}
-    # for all orders at once via a cumulative product over m
+    # Factors of the diagonal seeds, for all orders at once via a cumulative product over `m`
     diag_factors = np.cumprod(
         np.concatenate([[1.0], -np.sqrt((2 * ms_all[1:] - 1) / (2 * ms_all[1:]))])
     )
-    # First recurrence step Pbar_{m+1}^m = sqrt(2m + 1) * x * Pbar_m^m
+    # Factors of the first step of the recurrence
     first_step = np.sqrt(2 * ms_all + 1) * (ms_all + 1 < NLeg)
     outputs = (c1[:, :, None], c2[:, :, None], diag_factors[:, None], first_step[:, None])
     for array in outputs:
@@ -33,11 +32,9 @@ def _asso_leg_recurrence_coeffs(NFourier, NLeg):
 
 
 def _asso_leg_table_by_offset(x, NFourier, NLeg):
-    """Table of seminormalized associated Legendre functions
-    Pbar_l^m(x) = sqrt((l - m)! / (l + m)!) * P_l^m(x)
-    (Condon-Shortley phase included, matching `scipy.special.lpmv` up to the normalization)
-    for all orders m < NFourier and degrees l < NLeg, built in a single pass by the standard,
-    numerically stable three-term recurrences.
+    """Table of the normalized associated Legendre functions of section 3.3.2, with the Condon-Shortley phase
+    like `scipy.special.lpmv`, for all orders m < NFourier and degrees l < NLeg, built in a single pass by their
+    recurrences.
 
     Returns
     -------
@@ -53,42 +50,29 @@ def _asso_leg_table_by_offset(x, NFourier, NLeg):
     if NLeg > 1:
         table[1] = first_step * x[None, :] * table[0]
 
-    # March up in degree, vectorized over all orders simultaneously.
-    # Seminormalized form of (l - m) P_l^m = (2l - 1) x P_{l-1}^m - (l + m - 1) P_{l-2}^m.
+    # March up in degree, vectorized over all orders simultaneously
     c1_x = c1 * x                                                                    # (NLeg, NFourier, Nx)
     for r in range(2, NLeg):
         table[r] = c1_x[r] * table[r - 1] - c2[r] * table[r - 2]
     return np.ascontiguousarray(table.transpose(1, 0, 2))
 
 
-# In-process caches for the seminormalized associated Legendre tables (see the `cache_asso_leg`
+# In-process cache for the normalized associated Legendre tables (see the `cache_asso_leg`
 # argument of `pydisort`). The tables at the quadrature nodes are fully determined by `N` so they can
-# be reused across the `pydisort` calls of a batch run with a fixed
-# discretization. Since `pydisort` enforces `NFourier <= NLeg`, the caches are built at the maximal 
-# order `NFourier = NLeg`. The cached arrays are returned read-only. `maxsize` bounds the memory
+# be reused across the `pydisort` calls of a batch run with a fixed discretization.
+# The cached arrays are returned read-only. `maxsize` bounds the memory
 # footprint; realistic batch runs use a single discretization (one live entry).
 
 @lru_cache(maxsize=32)
-def _cached_pos_asso_leg_table(N, NLeg):
-    """`_asso_leg_table_by_offset` at the positive quadrature nodes `mu_arr_pos`, which depend
-    only on `N`, built at the maximal order `NFourier = NLeg`. Keyed on `(N, NLeg)` and hence shared
-    across all `mu0` and all `NFourier <= NLeg` (callers slice `[:NFourier]`).
+def _cached_asso_leg_table(N, mu0, NLeg):
+    """`_asso_leg_table_by_offset` at the positive quadrature nodes `mu_arr_pos`, which depend only on `N`, and,
+    unless `mu0` is None, at the direct-beam `-mu0`, built at the maximal order `NFourier = NLeg` and hence shared
+    across all `NFourier <= NLeg` (callers slice `[:NFourier]`). Keyed on `(N, mu0, NLeg)`; with `mu0` it is only
+    worthwhile when `mu0` is (near-)constant across many calls, since a distinct `mu0` misses the cache and
+    rebuilds the whole table.
     """
     mu_arr_pos, _ = Gauss_Legendre_quad(N)
-    table = _asso_leg_table_by_offset(mu_arr_pos, NLeg, NLeg)
-    table.setflags(write=False)
-    return table
-
-
-@lru_cache(maxsize=32)
-def _cached_full_asso_leg_table(N, mu0, NLeg):
-    """`_asso_leg_table_by_offset` at `[mu_arr_pos, -mu0]`, i.e. including the direct-beam
-    column, built at the maximal order `NFourier = NLeg`. Keyed on `(N, mu0, NLeg)`; only worthwhile
-    when `mu0` is (near-)constant across many calls, since a distinct `mu0` misses the cache and
-    rebuilds the whole table. Callers slice `[:NFourier]`.
-    """
-    mu_arr_pos, _ = Gauss_Legendre_quad(N)
-    table = _asso_leg_table_by_offset(np.append(mu_arr_pos, -mu0), NLeg, NLeg)
+    table = _asso_leg_table_by_offset(mu_arr_pos if mu0 is None else np.append(mu_arr_pos, -mu0), NLeg, NLeg)
     table.setflags(write=False)
     return table
 
@@ -112,7 +96,8 @@ def _solve_for_gen_and_part_sols(
     for each Fourier mode and returns the eigenpairs which give the general solution up to unknown coefficients.
     Also solves for the direct-beam particular solution to each system of ODEs and returns its coefficient vector.
     Returns `G_collect`, `K_collect`, `B_collect` (`None` without a beam source), `G_inv_collect_0`
-    (`None` without an isotropic source) and the associated Legendre table `asso_leg_table`.
+    (`None` without an isotropic source), the associated Legendre table `asso_leg_table` and `omega_times_Leg`
+    with the (mode, layer) pairs of the no-scattering shortcut zeroed.
     This function is wrapped by the `_assemble_intensity_and_fluxes` function.
     It has many seemingly redundant arguments to maximize precomputation in the `pydisort` function.
     See the Jupyter Notebook, especially section 3, for documentation, explanation and derivation.
@@ -143,18 +128,19 @@ def _solve_for_gen_and_part_sols(
     | ------------------- | -------------------------------------- |
     | `G_collect`         | `NFourier*NLayers x NQuad x NQuad`     | Reshaped to NFourier x NLayers x NQuad x NQuad
     | `K_collect`         | `NFourier*NLayers x NQuad`             | Reshaped to NFourier x NLayers x NQuad
-    | `alpha_arr`         | `Nns x NQuad/2 x NQuad/2`              | Nns is the number of (mode, layer) pairs without the no-scattering shortcut
-    | `beta_arr`          | `Nns x NQuad/2 x NQuad/2`              |
+    | `apb`               | `Nns x NQuad/2 x NQuad/2`              | alpha + beta; Nns is the number of (mode, layer) pairs without the no-scattering shortcut
+    | `amb`               | `Nns x NQuad/2 x NQuad/2`              | alpha - beta
     | `B_collect`         | `NFourier*NLayers x NQuad` or `None`   | Reshaped to NFourier x NLayers x NQuad
     | `eigenvecs_GpG_arr` | `Nns x NQuad/2 x NQuad/2`              |
     | `eigenvecs_GmG_arr` | `Nns x NQuad/2 x NQuad/2`              |
     | `inv_mu0_arr`       | `Nns`                                  | Rate at which the direct beam decays in the layer of each pair
     | `G_inv_collect_0`   | `NLayers x NQuad x NQuad` or `None`    |
     | `asso_leg_table`    | `NFourier x NLeg x (NQuad/2 or NQuad/2 + 1)` | Entry [m, r, :] has degree l = m + r; the last column is at `-mu0` (if there is a beam)
+    | `omega_times_Leg`   | `NLayers x NFourier x NLeg`            | Scattering kernel coefficients; entry [l, m, r] has degree m + r
 
     """
     ############################### Assemble system and diagonalize coefficient matrix #########################################
-    ########################### Refer to section 3.4.2 of the Comprehensive Documentation  #####################################
+    ########################### Refer to section 3.3.2 of the Comprehensive Documentation  #####################################
     
     # Initialization
     # --------------------------------------------------------------------------------------------------------------------------
@@ -171,14 +157,14 @@ def _solve_for_gen_and_part_sols(
     if there_is_beam_source:
         if cache_asso_leg == "mu0":
             # Cache the full table, including the direct-beam `-mu0` column (mu0 assumed ~constant).
-            asso_leg_table = _cached_full_asso_leg_table(N, mu0, NLeg)[:NFourier]
+            asso_leg_table = _cached_asso_leg_table(N, mu0, NLeg)[:NFourier]
         elif cache_asso_leg == "no_mu0":
             # Cache only the mu0-independent part and rebuild the single `-mu0` column per call.
             # The recurrence is separable over the evaluation points, so appending the freshly built
             # column to the (sliced) cached quadrature-node table reproduces the full table exactly.
             asso_leg_table = np.concatenate(
                 (
-                    _cached_pos_asso_leg_table(N, NLeg)[:NFourier],
+                    _cached_asso_leg_table(N, None, NLeg)[:NFourier],
                     _asso_leg_table_by_offset(np.array([-mu0]), NFourier, NLeg),
                 ),
                 axis=2,
@@ -193,12 +179,12 @@ def _solve_for_gen_and_part_sols(
         if cache_asso_leg is None:
             asso_leg_table = _asso_leg_table_by_offset(mu_arr_pos, NFourier, NLeg)
         else:
-            asso_leg_table = _cached_pos_asso_leg_table(N, NLeg)[:NFourier]
+            asso_leg_table = _cached_asso_leg_table(N, None, NLeg)[:NFourier]
     if there_is_iso_source:
         G_inv_collect_0 = np.empty((NLayers, NQuad, NQuad))
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Batched over all (Fourier mode, layer) pairs, which are flattened as m * NLayers + l
+    # Batched over all (Fourier mode, layer) pairs, which are flattened
     # --------------------------------------------------------------------------------------------------------------------------
     # Row r of mode m has degree m + r. The degrees beyond NLeg - 1 are clamped to NLeg - 1;
     # their rows contribute nothing because the associated Legendre table vanishes there.
@@ -210,54 +196,48 @@ def _solve_for_gen_and_part_sols(
     shortcut_indices = np.flatnonzero(~no_shortcut)
     m_ns, l_ns = np.divmod(no_shortcut_indices, NLayers)
     # The pairs of mode 0 come first and their flat indices are their layers. Only the isotropic source needs the
-    # inverses of their eigenvector matrices, which then also give their particular solutions for the direct beam.
+    # inverses of their eigenvector matrices.
     Nns_0 = np.count_nonzero(m_ns == 0) if there_is_iso_source else 0
     l_ns_0 = l_ns[:Nns_0]
 
-    # Shortcut pairs: trivial diagonalization (no multiple scattering)
+    ### Shortcut pairs: trivial diagonalization (no multiple scattering)
     G_collect[shortcut_indices] = G_trivial
     K_collect[shortcut_indices, :N] = -M_inv
     K_collect[shortcut_indices, N:] = M_inv
     if there_is_iso_source:
         G_inv_collect_0[shortcut_indices[shortcut_indices < NLayers]] = G_trivial
 
-    A_arr = np.empty((no_shortcut_indices.size, NQuad, NQuad))
-    # Non-shortcut pairs. The associated Legendre functions at the downward quadrature nodes are those at the
-    # upward nodes, negated for the odd rows, so the terms of the even and odd rows give D_pos = even + odd
-    # and D_neg = even - odd.
+    ### Non-shortcut pairs.
+    # alpha + beta and alpha - beta come from the even and the odd rows respectively, refer to the note for developers
+    # in section 3.3.2.
     asso_leg_even = asso_leg_table[m_ns, 0::2, :N]                                                   # (Nns, NLeg/2, N)
     asso_leg_odd = asso_leg_table[m_ns, 1::2, :N]
     omega_times_Leg_ns = omega_times_Leg[l_ns, m_ns]                                                 # (Nns, NLeg)
-    D_even = (omega_times_Leg_ns[:, None, 0::2] * asso_leg_even.transpose(0, 2, 1)) @ asso_leg_even  # (Nns, N, N)
-    D_odd = (omega_times_Leg_ns[:, None, 1::2] * asso_leg_odd.transpose(0, 2, 1)) @ asso_leg_odd
-    DW = (D_even + D_odd) * W[None, None, :]
-    DW.reshape(-1, N * N)[:, ::N + 1] -= 1                                                         # batched diag-sub
-    A_arr[:, N:, N:] = M_inv[None, :, None] * DW                                   # alpha
-    A_arr[:, N:, :N] = M_inv[None, :, None] * (D_even - D_odd) * W[None, None, :]  # beta
+    apb = ((2 * M_inv[None, :, None]) * (omega_times_Leg_ns[:, None, 0::2] * asso_leg_even.transpose(0, 2, 1))) @ (
+        asso_leg_even * W
+    )                                                                                                # (Nns, N, N)
+    amb = ((2 * M_inv[None, :, None]) * (omega_times_Leg_ns[:, None, 1::2] * asso_leg_odd.transpose(0, 2, 1))) @ (
+        asso_leg_odd * W
+    )
+    apb.reshape(-1, N * N)[:, ::N + 1] -= M_inv                                                      # batched diag-sub
+    amb.reshape(-1, N * N)[:, ::N + 1] -= M_inv
     if there_is_beam_source:
-        X_arr = np.empty((no_shortcut_indices.size, NQuad))
-    
         X_temp = (
             (2 * I0_div_4pi) * (2 - (m_ns == 0))[:, None] * asso_leg_table[m_ns, :, N] * omega_times_Leg_ns
         )[:, None, :]                                                                              # (Nns, 1, NLeg)
-        X_even = (X_temp[:, :, 0::2] @ asso_leg_even)[:, 0, :]
-        X_odd = (X_temp[:, :, 1::2] @ asso_leg_odd)[:, 0, :]
-        # Signs flipped due to the extra minus sign
-        X_arr[:, :N] = M_inv * (X_even + X_odd)
-        X_arr[:, N:] = -M_inv * (X_even - X_odd)
+        # The sum of the upward and downward halves of the source vector and their difference (downward minus upward);
+        # the minus sign of the source is absorbed into them
+        X_sum = 2 * M_inv * (X_temp[:, :, 1::2] @ asso_leg_odd)[:, 0, :]
+        X_diff = -2 * M_inv * (X_temp[:, :, 0::2] @ asso_leg_even)[:, 0, :]
     # Free the per-pair intermediates so that they do not add to the memory peak of the diagonalization
-    del asso_leg_even, asso_leg_odd, D_even, D_odd, DW
+    del asso_leg_even, asso_leg_odd
     # --------------------------------------------------------------------------------------------------------------------------
 
     if no_shortcut_indices.size > 0:
-        alpha_arr = A_arr[:, N:, N:]
-        beta_arr = A_arr[:, N:, :N]
-        
-        # Diagonalization of coefficient matrix (refer to section 3.5 of the Comprehensive Documentation)
+        # Diagonalization of coefficient matrix (refer to section 3.4 of the Comprehensive Documentation)
         # --------------------------------------------------------------------------------------------------------------------------
-        apb = alpha_arr + beta_arr
-        amb = alpha_arr - beta_arr
-        K_squared_arr, eigenvecs_GmG_arr = np.linalg.eig(apb @ amb)
+        apb_amb = apb @ amb
+        K_squared_arr, eigenvecs_GmG_arr = np.linalg.eig(apb_amb)
 
         # In theory K^2 is real and positive, but `eig` may return complex eigenpairs either as
         # numerical artifacts or due to the truncated phase function genuinely having complex eigenvalues.
@@ -307,49 +287,37 @@ def _solve_for_gen_and_part_sols(
             inv_mu0_arr = 1 / scaled_mu0_arr[l_ns]
             resonant = np.any(np.abs(K_arr + inv_mu0_arr[:, None]) < 1e-8, axis=1)
 
-            # Warn if -1/mu0 is close to an eigenvalue (see section 3.6.1 of the Comprehensive Documentation)
+            # Warn if -1/mu0 is close to an eigenvalue (see section 3.5.1 of the Comprehensive Documentation)
             if np.any(resonant & ~np.any(np.abs(M_inv[None, :] - inv_mu0_arr[:, None]) < 1e-8, axis=1)):
                 warnings.warn(
                     "`-1/mu0` is close to an eigenvalue so the results may be inaccurate."
                     + " Consider slightly perturbing `mu0`."
                 )
 
-            # Solve for particular solution w.r.t. direct beam source (refer to section 3.6.1 of the Comprehensive Documentation)
+            # Solve for particular solution w.r.t. direct beam source (refer to section 3.5.1 of the Comprehensive Documentation)
             # --------------------------------------------------------------------------------------------------------------------------
-            if there_is_iso_source:  # The pairs of mode 0 have `G_inv_collect_0`, so use it
-                B_collect[l_ns_0] = (
-                    # Note that the minus sign has been absorbed into `X_arr`
-                    (G_collect[l_ns_0] / (inv_mu0_arr[:Nns_0, None, None] + K_collect[l_ns_0, None, :]))
-                    @ (G_inv_collect_0[l_ns_0] @ X_arr[:Nns_0, :, None])
+            # The reduction of order of section 3.5.1, with q = B_neg - B_pos and p = B_pos + B_neg.
+            LHS_arr = -apb_amb
+            LHS_arr.reshape(-1, N * N)[:, ::N + 1] += inv_mu0_arr[:, None] ** 2
+            RHS_arr = (inv_mu0_arr[:, None] * X_diff - (apb @ X_sum[:, :, None])[:, :, 0])[:, :, None]
+            # If -1/mu0 equals an eigenvalue to rounding, e.g. when `mu0` is a quadrature node which a
+            # high Fourier mode barely scatters into or out of, the matrix is singular to working precision and
+            # `solve` returns a huge, inaccurate `B`. The (mode, layer) pairs which trip the test of the warning above
+            # are therefore solved by a pseudoinverse instead, which drops the directions that are singular to rounding.
+            # Each row is first scaled to unit size so that the cutoff of the pseudoinverse is relative to that row.
+            if np.any(resonant):
+                q = np.empty((no_shortcut_indices.size, N))
+                row_scale = 1 / (M_inv[None, :, None] ** 2 + inv_mu0_arr[resonant, None, None] ** 2)
+                q[resonant] = (
+                    np.linalg.pinv(row_scale * LHS_arr[resonant], 1e-13) @ (row_scale * RHS_arr[resonant])
                 ).squeeze(-1)
-
-            # The other pairs
-            no_shortcut_indices = no_shortcut_indices[Nns_0:]
-            inv_mu0_arr = inv_mu0_arr[Nns_0:]
-            resonant = resonant[Nns_0:]
-            if no_shortcut_indices.size > 0:
-                A_arr = A_arr[Nns_0:]
-                A_arr[:, :N, N:] = -A_arr[:, N:, :N]
-                A_arr[:, :N, :N] = -A_arr[:, N:, N:]
-                A_arr.reshape(-1, NQuad * NQuad)[:, ::NQuad + 1] += inv_mu0_arr[:, None]
-                X_arr = X_arr[Nns_0:, :, None]
-                # If -1/mu0 equals an eigenvalue to rounding, e.g. when `mu0` is a quadrature node which a
-                # high Fourier mode barely scatters into or out of, the matrix is singular to working precision and
-                # `solve` returns a huge, inaccurate `B`. The (mode, layer) pairs which trip the test of the warning above
-                # are therefore solved by a pseudoinverse instead, which drops the directions that are singular to rounding.
-                # Each row is first scaled to unit size so that the cutoff of the pseudoinverse is relative to that row.
-                # Note that the minus sign has been absorbed into `X_arr`
-                if np.any(resonant):
-                    B_arr = np.empty((no_shortcut_indices.size, NQuad))
-                    row_scale = 1 / (np.concatenate([M_inv, M_inv])[None, :, None] + inv_mu0_arr[resonant, None, None])
-                    B_arr[resonant] = (
-                        np.linalg.pinv(row_scale * A_arr[resonant], 1e-13) @ (row_scale * X_arr[resonant])
-                    ).squeeze(-1)
-                    if not np.all(resonant):
-                        B_arr[~resonant] = np.linalg.solve(A_arr[~resonant], X_arr[~resonant]).squeeze(-1)
-                    B_collect[no_shortcut_indices, :] = B_arr
-                else:
-                    B_collect[no_shortcut_indices, :] = np.linalg.solve(A_arr, X_arr).squeeze(-1)
+                if not np.all(resonant):
+                    q[~resonant] = np.linalg.solve(LHS_arr[~resonant], RHS_arr[~resonant]).squeeze(-1)
+            else:
+                q = np.linalg.solve(LHS_arr, RHS_arr).squeeze(-1)
+            p = (X_sum - (amb @ q[:, :, None])[:, :, 0]) / inv_mu0_arr[:, None]
+            B_collect[no_shortcut_indices, :N] = (p - q) / 2
+            B_collect[no_shortcut_indices, N:] = (p + q) / 2
 
             # --------------------------------------------------------------------------------------------------------------------------
 
@@ -359,4 +327,5 @@ def _solve_for_gen_and_part_sols(
         B_collect.reshape((NFourier, NLayers, NQuad)) if there_is_beam_source else None,
         G_inv_collect_0 if there_is_iso_source else None,
         asso_leg_table,
+        omega_times_Leg * no_shortcut.reshape((NFourier, NLayers)).T[:, :, None],
     )

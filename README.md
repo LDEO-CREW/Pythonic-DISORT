@@ -1,17 +1,20 @@
 [![Run PyTests](https://github.com/LDEO-CREW/Pythonic-DISORT/actions/workflows/continuous_integration.yml/badge.svg)](https://github.com/LDEO-CREW/Pythonic-DISORT/actions/workflows/continuous_integration.yml)
 [![DOI](https://joss.theoj.org/papers/10.21105/joss.06442/status.svg)](https://doi.org/10.21105/joss.06442)
 
+**Version 2.0 changelog:** https://github.com/LDEO-CREW/Pythonic-DISORT/releases/tag/v2.0
+
 # Introduction
 The PythonicDISORT package is a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation 
-in a plane-parallel, horizontally homogeneous atmosphere, with an optional pseudo-spherical correction for a low sun.
-It is coded entirely in Python 3 and is not a wrapper.
-PythonicDISORT has been optimized for speed and **as of v1.8 is one-third the speed of FORTRAN DISORT while being NumPy and Scipy only**.
+in a plane-parallel, horizontally homogeneous atmosphere, with optional pseudo-spherical correction for a low sun.
+It is coded entirely in Python 3 and is a re-implementation rather than a wrapper.
+**As of v2.0, PythonicDISORT runs at one-third to two-thirds the speed of FORTRAN DISORT
+for typical problems (16 to 32 streams, 10 to 50 layers) while being NumPy and Scipy only**.
 PythonicDISORT is intended to be easier to install, use, and modify than FORTRAN-based Discrete Ordinates Solvers.
 
 PythonicDISORT is based on Stamnes' FORTRAN DISORT (see References, in particular [2, 3, 8]),
-as of v1.10 the only **missing feature** is $\delta$-M+ scaling (PythonicDISORT instead implements NT corrections). 
-On the other hand, we added a subroutine to compute actinic fluxes to satisfy a user request, 
-added analytic differentiation and integration with respect to optical depth, and improved the handling of singularities.
+and as of v2.0, PythonicDISORT has every feature except for delta-M+ (omitted in favor of NT corrections).
+In addition, we added a subroutine to compute actinic fluxes to satisfy a user request, 
+added analytic differentiation and integration with respect to optical depth, and improved on FORTRAN DISORT's handling of singularities.
 Further feature requests as well as feedback are welcome.
 
 You may contact me, Dion, through dh3065@columbia.edu.
@@ -83,8 +86,8 @@ The PythonicDISORT package should be system agnostic given its minimal dependenc
 Everything in the repository was built and tested on Windows 11. It is written and tuned for double-precision.
 
 **Known issue:** if SciPy uses Intel MKL 2024.2.x (check with `conda list mkl`), Python may crash
-when `NQuad >= 44` and `NLayers >= use_banded_solver_NLayers` (default 10).
-This is a bug in MKL's banded solver `dgbsv`, which `scipy.linalg.solve_banded` calls, and we observed it on Windows 11 with an AMD CPU.
+when `NQuad >= 44` and `NLayers >= use_banded_solver_NLayers` (default 5).
+This is a bug in MKL's banded solver `dgbsv`, which PythonicDISORT calls through SciPy, and we observed it on Windows 11 with an AMD CPU.
 To avoid it, either set the environment variable `MKL_CBWR=COMPATIBLE` before starting Python
 (for a conda environment: `conda env config vars set MKL_CBWR=COMPATIBLE`, then reactivate),
 or install an unaffected MKL version (2024.1.0 and 2025.3.0 worked in our tests) or OpenBLAS.
@@ -113,11 +116,13 @@ Science and Technology Center (STC) (Award #2019625) under which this package wa
 
 9) Z. Lin and S. Stamnes and Z. Jin and I. Laszlo and S.-C. Tsay and W.J. Wiscombe and K. Stamnes. 2015. *Improved discrete ordinate solutions in the presence of an anisotropically reflecting lower boundary: Upgrades of the DISORT computational tool.* https://www.sciencedirect.com/science/article/pii/S0022407315000679.
 
-10) Trefethen, L. N.. 1996. *Finite difference and spectral methods for ordinary and partial differential equations.* https://people.maths.ox.ac.uk/trefethen/pdetext.html.
+10) Knut Stamnes. 1982. *On the computation of angular distributions of radiation in planetary atmospheres.* https://www.sciencedirect.com/science/article/pii/0022407382900966.
 
-11) Knut Stamnes. 1982. *On the computation of angular distributions of radiation in planetary atmospheres.* https://www.sciencedirect.com/science/article/pii/0022407382900966.
+11) T. Nakajima and M. Tanaka. 1988. *Algorithms for radiative intensity calculations in moderately thick atmospheres using a truncation approximation.* https://www.sciencedirect.com/science/article/pii/0022407388900313.
 
-12) T. Nakajima and M. Tanaka. 1988. *Algorithms for radiative intensity calculations in moderately thick atmospheres using a truncation approximation.* https://www.sciencedirect.com/science/article/pii/0022407388900313.
+12) Connour, Kyle and Wolff, Michael. 2020. *pyRT_DISORT: A pre-processing front-end to help make DISORT simulations easier in Python.* https://github.com/kconnour/pyRT_DISORT.
 
-13) Connour, Kyle and Wolff, Michael. 2020. *pyRT_DISORT: A pre-processing front-end to help make DISORT simulations easier in Python.* https://github.com/kconnour/pyRT_DISORT.
+13) Arne Dahlback and Knut Stamnes. 1991. *A new spherical model for computing the radiation field available for photolysis and heating at twilight.* https://doi.org/10.1016/0032-0633(91)90061-E.
+
+14) Trefethen, L. N.. 1996. *Finite difference and spectral methods for ordinary and partial differential equations.* https://people.maths.ox.ac.uk/trefethen/pdetext.html.
 

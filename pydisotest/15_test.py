@@ -1,7 +1,7 @@
 import numpy as np
 import scipy as sc
 import PythonicDISORT
-from PythonicDISORT.subroutines import _compare, cache_BDRF_Fourier_modes
+from PythonicDISORT.subroutines import _compare
 from math import pi
 import pytest
 
@@ -11,7 +11,8 @@ import pytest
 # A Rayleigh layer above an aerosol layer, with nearly conservative scattering, a direct beam and each BDRF of
 # Stamnes' DISORT (`BDREF.f`). Compared against the results of Stamnes' DISORT at the test points of `disotest.f90`,
 # the top and bottom of the atmosphere and random test points, which `15_test.ipynb` saves, except in the downward
-# directions within 10 degrees of the polar angle of the beam (see `15_test.ipynb`). REVIEW (2026-11-30): new.
+# directions at theta0 - 10 to theta0 + 1 degrees from the vertical, theta0 = arccos(mu0) (see `15_test.ipynb`).
+# PythonicDISORT is passed each BDRF as a function.
 
 # The phase function moments of degree 1 to 599 of the aerosol of Kokhanovsky (`GETMOM` of `DISOTESTAUX.f`)
 aerosol_moments = np.array([
@@ -161,20 +162,6 @@ def Ross_Li(mu, mup, dphi, k_iso, k_vol, k_geo):
     return pi * np.maximum(k_iso + k_geo * f_geo + k_vol * f_vol, 0)
 
 
-NBDRF = 256  # Fourier modes of each BDRF: the first NQuad are solved for, the others singly reflect the direct beam
-
-
-def Fourier_modes(BDRF):
-    """The first `NBDRF` Fourier modes of a BDRF by the trapezoidal rule over 2048 relative azimuths, cached."""
-    dphi = 2 * pi * np.arange(2048) / 2048
-    return cache_BDRF_Fourier_modes(NQuad // 2, [
-        lambda mu, neg_mup, m=m: 2 / (1 + (m == 0)) * np.mean(
-            BDRF(mu[:, None, None], neg_mup[None, :, None], dphi) * np.cos(m * dphi), axis=-1
-        )
-        for m in range(NBDRF)
-    ], mu0=mu0)
-
-
 cases = {  # The BDRF of each case, with the parameters of `disotest.f90`
     "15a": lambda mu, mup, dphi: Hapke(mu, mup, dphi, B0=1, HH=0.06, W=0.6),
     "15b": lambda mu, mup, dphi: Cox_Munk(mu, mup, dphi, wind_speed=12, refrac_index=1.34),
@@ -187,10 +174,10 @@ cases = {  # The BDRF of each case, with the parameters of `disotest.f90`
 def test_15(case):
     print()
     # Stamnes' DISORT always delta-M scales with the moment of degree NSTR and applies the NT corrections
-    args = (tau_arr, omega_arr, NQuad, Leg_coeffs_all, mu0, I0, phi0)
-    kwargs = dict(f_arr=Leg_coeffs_all[:, NQuad], NT_cor=True, BDRF_Fourier_modes=Fourier_modes(cases[case]))
+    args = (tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad)
+    kwargs = dict(f_arr=Leg_coeffs_all[:, NQuad], NT_cor=True, BDRF=cases[case])
     mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(*args, **kwargs)
     u_at_mu = PythonicDISORT.pydisort(*args, **kwargs, interpolate_mu=True)[-1]
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
-    diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
-    assert max(diffs.values()) <= 1
+    errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+    assert all(np.all(errors[name] <= tols[name]) for name in errors)

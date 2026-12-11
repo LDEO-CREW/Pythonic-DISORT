@@ -1,7 +1,7 @@
 import numpy as np
 import PythonicDISORT
 from PythonicDISORT.subroutines import (
-    _compare, blackbody_contrib_to_BCs, cache_BDRF_Fourier_modes, generate_emissivity_from_BDRF, generate_s_poly_coeffs,
+    _compare, blackbody_contrib_to_BCs, generate_emissivity_from_BDRF, generate_s_poly_coeffs,
 )
 from math import pi
 import pytest
@@ -23,47 +23,48 @@ WVNMLO = 0
 WVNMHI = 50000
 
 
-def Hapke(mu, neg_mup, dphi, B0, HH, W):
-    cos_alpha = (mu[:, None] * neg_mup[None, :] - np.sqrt(1 - mu**2)[:, None] * np.sqrt(
-        (1 - neg_mup**2)[None, :]
-    ) * np.cos(dphi)).clip(min=-1, max=1)
+B0, HH, W = 1, 0.06, 0.6
+
+
+def Hapke(mu, neg_mup, dphi):
+    cos_alpha = (mu * neg_mup - np.sqrt(1 - mu**2) * np.sqrt(1 - neg_mup**2) * np.cos(dphi)).clip(min=-1, max=1)
     alpha = np.arccos(cos_alpha)
 
     P = 1 + cos_alpha / 2
     B = B0 * HH / (HH + np.tan(alpha / 2))
 
     gamma = np.sqrt(1 - W)
-    H0 = ((1 + 2 * neg_mup) / (1 + 2 * neg_mup * gamma))[None, :]
-    H = ((1 + 2 * mu) / (1 + 2 * mu * gamma))[:, None]
+    H0 = (1 + 2 * neg_mup) / (1 + 2 * neg_mup * gamma)
+    H = (1 + 2 * mu) / (1 + 2 * mu * gamma)
 
-    return W / 4 / (mu[:, None] + neg_mup[None, :]) * ((1 + B) * P + H0 * H - 1)
+    return W / 4 / (mu + neg_mup) * ((1 + B) * P + H0 * H - 1)
 
 
-B0, HH, W = 1, 0.06, 0.6
-# The first 512 Fourier modes by the trapezoidal rule over 2048 relative azimuths: the first NQuad are solved for and the
-# others singly reflect the direct beam, which the hot spot of the Hapke BDRF requires (REVIEW 2026-11-30: were the
-# first NQuad modes, by adaptive quadrature)
+# 6d tests the list input: the first 512 Fourier modes by the trapezoidal rule over 2048 relative azimuths; the first
+# NQuad are solved for and the others singly reflect the direct beam, which the hot spot of the Hapke BDRF requires
 dphi = 2 * pi * np.arange(2048) / 2048
-Hapke_BDRF_Fourier_modes = cache_BDRF_Fourier_modes(NQuad // 2, [
+Hapke_BDRF_Fourier_modes = [
     lambda mu, neg_mup, m=m: 2 / (1 + (m == 0)) * np.mean(
-        Hapke(mu, neg_mup, dphi[:, None, None], B0, HH, W) * np.cos(m * dphi)[:, None, None], axis=0
+        Hapke(mu[:, None], neg_mup[None, :], dphi[:, None, None]) * np.cos(m * dphi)[:, None, None], axis=0
     )
     for m in range(512)
-], mu0=mu0)
-# The emissivity of the surface is consistent with the BDRF in accordance with Kirchoff's law of thermal radiation
-b_pos = generate_emissivity_from_BDRF(NQuad // 2, Hapke_BDRF_Fourier_modes[0]) * blackbody_contrib_to_BCs(300, WVNMLO, WVNMHI)
+]
+# The emissivity of the surface is consistent with the BDRF in accordance with Kirchhoff's law of thermal radiation
+emissivity = generate_emissivity_from_BDRF(NQuad // 2, Hapke)
+B_surface = blackbody_contrib_to_BCs(300, WVNMLO, WVNMHI)
+b_pos = lambda mu, phi: emissivity(mu) * B_surface
 b_neg = blackbody_contrib_to_BCs(250, WVNMLO, WVNMHI) + 100 / pi  # Emissivity 1
 TEMPER = np.array([250, 300])
 
 cases = {  # tau_arr and the other optional arguments of pydisort
     "6b": (1, {}),
-    "6c": (1, dict(BDRF_Fourier_modes=[0.5])),
-    "6d": (1, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes)),
-    "6e": (1, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes, b_pos=b_pos)),
-    "6f": (1, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes, b_pos=b_pos, b_neg=b_neg)),
-    "6g": (1, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes, b_pos=b_pos, b_neg=b_neg,
+    "6c": (1, dict(BDRF=[0.5])),
+    "6d": (1, dict(BDRF=Hapke_BDRF_Fourier_modes)),
+    "6e": (1, dict(BDRF=Hapke, b_pos=b_pos)),
+    "6f": (1, dict(BDRF=Hapke, b_pos=b_pos, b_neg=b_neg)),
+    "6g": (1, dict(BDRF=Hapke, b_pos=b_pos, b_neg=b_neg,
                    s_poly_coeffs=generate_s_poly_coeffs(1, TEMPER, WVNMLO, WVNMHI))),
-    "6h": (10, dict(BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes, b_pos=b_pos, b_neg=b_neg,
+    "6h": (10, dict(BDRF=Hapke, b_pos=b_pos, b_neg=b_neg,
                     s_poly_coeffs=generate_s_poly_coeffs(10, TEMPER, WVNMLO, WVNMHI))),
 }
 
@@ -75,15 +76,15 @@ def test_6(case):
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
     if case in ("6b", "6c", "6d"):
         mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-            tau_arr, 0, NQuad, Leg_coeffs_all, mu0, I0, phi0, **kwargs,
+            tau_arr, 0, Leg_coeffs_all, mu0, I0, phi0, NQuad, **kwargs,
         )
         u_at_mu = PythonicDISORT.pydisort(
-            tau_arr, 0, NQuad, Leg_coeffs_all, mu0, I0, phi0, **kwargs, interpolate_mu=True,
+            tau_arr, 0, Leg_coeffs_all, mu0, I0, phi0, NQuad, **kwargs, interpolate_mu=True,
         )[-1]
-        diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+        errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
     else:  # Against DISOTESTAUX.f
         mu_arr, flux_up, flux_down, u0, u_at_mu = PythonicDISORT.pydisort(
-            tau_arr, 0, NQuad, Leg_coeffs_all, mu0, I0, phi0, **kwargs, interpolate_mu=True,
+            tau_arr, 0, Leg_coeffs_all, mu0, I0, phi0, NQuad, **kwargs, interpolate_mu=True,
         )
-        diffs = _compare(results, mu_arr, flux_up, flux_down, None, u_at_mu)
-    assert max(diffs.values()) <= 1
+        errors, tols = _compare(results, mu_arr, flux_up, flux_down, None, u_at_mu)
+    assert all(np.all(errors[name] <= tols[name]) for name in errors)

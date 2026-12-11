@@ -20,7 +20,7 @@ Thanks for contributing — improvements to correctness, performance, docs, and 
 
 ## Getting set up
 
-PythonicDISORT targets **Python 3.8+**.
+PythonicDISORT targets **Python 3.10+**.
 
 1) Fork the repo and clone your fork:
 

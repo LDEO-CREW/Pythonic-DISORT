@@ -31,11 +31,11 @@ def test_2(case):
     print()
     tau_arr, omega_arr = cases[case]
     mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr, NQuad, Leg_coeffs_all, mu0, I0, phi0,
+        tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad,
     )
     u_at_mu = PythonicDISORT.pydisort(
-        tau_arr, omega_arr, NQuad, Leg_coeffs_all, mu0, I0, phi0, interpolate_mu=True,
+        tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad, interpolate_mu=True,
     )[-1]
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
-    diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
-    assert max(diffs.values()) <= 1
+    errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+    assert all(np.all(errors[name] <= tols[name]) for name in errors)

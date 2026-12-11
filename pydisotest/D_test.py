@@ -37,8 +37,11 @@ def compare_derivatives(flux_up, flux_down, u0, u):
         lambda tau, *args: u(tau, phi_arr, *args),
         *generate_diff_act_flux_funcs(u0),
     ):
-        assert _compare_derivative(func, tau_test_arr) <= 1
+        diff, tol = _compare_derivative(func, tau_test_arr)
+        assert diff <= tol
 
+
+# ===== Identity tests =====
 
 def test_Da():
     print()
@@ -49,13 +52,13 @@ def test_Da():
     for s_poly_coeffs_test in (np.array([[]]), s_poly_coeffs[:, :1], s_poly_coeffs[:, :2], s_poly_coeffs):
         outputs = PythonicDISORT.pydisort(
             tau_arr, omega_arr,
-            NQuad,
             Leg_coeffs_all,
             mu0, I0, phi0,
+            NQuad,
             b_pos=1,
             b_neg=1,
             f_arr=f_arr,
-            BDRF_Fourier_modes=[1],
+            BDRF=[1],
             s_poly_coeffs=s_poly_coeffs_test,
             NT_cor=True,
         )[1:]
@@ -70,9 +73,9 @@ def test_Db():
 
     outputs = PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all[:, :NQuad],
         0, 0, 0,
+        NQuad,
         b_pos=1 / pi,
         b_neg=1 / pi,
         s_poly_coeffs=s_poly_coeffs[:, :2],
@@ -94,13 +97,13 @@ def test_Dc():
     for f_arr_test in (0, f_arr):
         _, flux_up, flux_down, u0 = PythonicDISORT.pydisort(
             tau_arr, omega_arr,
-            NQuad,
             Leg_coeffs_all,
             mu0, I0, phi0,
+            NQuad,
             b_pos=1,
             b_neg=1,
             f_arr=f_arr_test,
-            BDRF_Fourier_modes=[0.3],
+            BDRF=[0.3],
             s_poly_coeffs=s_poly_coeffs,
             only_flux=True,
         )
@@ -121,13 +124,13 @@ def test_Dd():
 
     mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all,
         mu0, I0, phi0,
+        NQuad,
         b_pos=1,
         b_neg=1,
         f_arr=f_arr,
-        BDRF_Fourier_modes=[1],
+        BDRF=[1],
         s_poly_coeffs=s_poly_coeffs,
         NT_cor=True,
     )
@@ -139,10 +142,33 @@ def test_Dd():
         lambda tau, *args: u(tau, phi_arr, *args),
     ):
         # The derivative of the antiderivative is the function
-        assert _compare_derivative(lambda tau, tau_derivative_order=0, func=func: func(tau, tau_derivative_order - 1), tau_test_arr) <= 1
+        diff, tol = _compare_derivative(lambda tau, tau_derivative_order=0, func=func: func(tau, tau_derivative_order - 1), tau_test_arr)
+        assert diff <= tol
 
+
+# ===== Input-handling tests =====
+
+def test_D_input_checks():
+    print()
+    _, flux_up, _, _, u = PythonicDISORT.pydisort(
+        tau_arr, omega_arr,
+        Leg_coeffs_all,
+        mu0, I0, phi0,
+        NQuad,
+        b_pos=1,
+        b_neg=1,
+        f_arr=f_arr,
+        BDRF=[1],
+        s_poly_coeffs=s_poly_coeffs,
+        NT_cor=True,
+    )
     # The boolean flag which `tau_derivative_order` replaced is rejected rather than read as the order 1
     with pytest.raises(ValueError):
         flux_up(tau_test_arr, True)
     with pytest.raises(ValueError):
         u(tau_test_arr, phi_arr, 2)
+    # NaN is rejected, not read as no beam or as an optical depth
+    with pytest.raises(ValueError):
+        flux_up(np.nan)
+    with pytest.raises(ValueError):
+        PythonicDISORT.pydisort(tau_arr, omega_arr, Leg_coeffs_all, mu0, np.nan, phi0, NQuad)

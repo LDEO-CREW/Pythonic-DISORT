@@ -1,11 +1,14 @@
 import numpy as np
 import PythonicDISORT
-from PythonicDISORT.subroutines import _compare_antiderivative, cache_BDRF_Fourier_modes
+from PythonicDISORT.subroutines import _compare_antiderivative
 from math import pi
 
 # ======================================================================================================
 # Test Problem I: Antiderivative / integration functionality
 # ======================================================================================================
+
+
+# ===== Identity tests =====
 
 def test_Ia():
     print()
@@ -30,14 +33,14 @@ def test_Ia():
     NT_cor = True
     b_neg=1
     b_pos=1
-    BDRF_Fourier_modes=[1]
+    BDRF=[1]
     s_poly_coeffs=np.tile(np.arange(3) + 1, (NLayers, 1))
 
     # Optional (unused)
     NLeg=None
     NFourier=None
     only_flux=False
-    use_banded_solver_NLayers=10
+    use_banded_solver_NLayers=5
 
     ####################################################################################################
 
@@ -47,13 +50,13 @@ def test_Ia():
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all,
         mu0, I0, phi0,
+        NQuad,
         b_pos=b_pos,
         b_neg=b_neg,
         f_arr=f_arr,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
+        BDRF=BDRF,
         s_poly_coeffs=s_poly_coeffs[:, :1],
         NT_cor=True,
     )[1:]
@@ -65,7 +68,8 @@ def test_Ia():
         u0,
         lambda tau, *args: u(tau, phi_arr, *args),
     ):
-        assert _compare_antiderivative(func, tau_arr) <= 1
+        diff, tol = _compare_antiderivative(func, tau_arr)
+        assert diff <= tol
     # ------------------------------------------------------------------------------------------------------------------
 
 
@@ -90,14 +94,14 @@ def test_Ib():
     NT_cor = True
     b_neg=1
     b_pos=1
-    BDRF_Fourier_modes=[1]
+    BDRF=[1]
     s_poly_coeffs=np.tile(np.arange(3) + 1, (NLayers, 1))
 
     # Optional (unused)
     NLeg=None
     NFourier=None
     only_flux=False
-    use_banded_solver_NLayers=10
+    use_banded_solver_NLayers=5
 
     ####################################################################################################
 
@@ -107,13 +111,13 @@ def test_Ib():
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all,
         mu0, I0, phi0,
+        NQuad,
         b_pos=b_pos,
         b_neg=b_neg,
         f_arr=f_arr,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
+        BDRF=BDRF,
         s_poly_coeffs=s_poly_coeffs[:, :2],
         NT_cor=True,
     )[1:]
@@ -125,7 +129,8 @@ def test_Ib():
         u0,
         lambda tau, *args: u(tau, phi_arr, *args),
     ):
-        assert _compare_antiderivative(func, tau_arr) <= 1
+        diff, tol = _compare_antiderivative(func, tau_arr)
+        assert diff <= tol
     # ------------------------------------------------------------------------------------------------------------------
 
 
@@ -150,14 +155,14 @@ def test_Ic():
     NT_cor = True
     b_neg=1
     b_pos=1
-    BDRF_Fourier_modes=[1]
+    BDRF=[1]
     s_poly_coeffs=np.tile(np.arange(3) + 1, (NLayers, 1))
 
     # Optional (unused)
     NLeg=None
     NFourier=None
     only_flux=False
-    use_banded_solver_NLayers=10
+    use_banded_solver_NLayers=5
 
     ####################################################################################################
 
@@ -167,13 +172,13 @@ def test_Ic():
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all,
         mu0, I0, phi0,
+        NQuad,
         b_pos=b_pos,
         b_neg=b_neg,
         f_arr=f_arr,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
+        BDRF=BDRF,
         s_poly_coeffs=s_poly_coeffs,
         NT_cor=True,
     )[1:]
@@ -185,7 +190,8 @@ def test_Ic():
         u0,
         lambda tau, *args: u(tau, phi_arr, *args),
     ):
-        assert _compare_antiderivative(func, tau_arr) <= 1
+        diff, tol = _compare_antiderivative(func, tau_arr)
+        assert diff <= tol
     # ------------------------------------------------------------------------------------------------------------------
 
 
@@ -211,14 +217,14 @@ def test_Id(): # inhomogeneous 3-layer atmosphere with cubic source
     NT_cor = True
     b_neg = 1
     b_pos = 1
-    BDRF_Fourier_modes = [1]
+    BDRF = [1]
     s_poly_coeffs = np.array([[1, 2, 3], [2, 1, 4], [3, 2, 1]]) # distinct cubic source coeffs per layer
 
     # Optional (unused)
     NLeg = None
     NFourier = None
     only_flux = False
-    use_banded_solver_NLayers = 10
+    use_banded_solver_NLayers = 5
 
     ####################################################################################################
 
@@ -228,13 +234,13 @@ def test_Id(): # inhomogeneous 3-layer atmosphere with cubic source
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all,
         mu0, I0, phi0,
+        NQuad,
         b_pos=b_pos,
         b_neg=b_neg,
         f_arr=f_arr,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
+        BDRF=BDRF,
         s_poly_coeffs=s_poly_coeffs,
         NT_cor=NT_cor,
     )[1:]
@@ -246,7 +252,8 @@ def test_Id(): # inhomogeneous 3-layer atmosphere with cubic source
         u0,
         lambda tau, *args: u(tau, phi_arr, *args),
     ):
-        assert _compare_antiderivative(func, tau_arr) <= 1
+        diff, tol = _compare_antiderivative(func, tau_arr)
+        assert diff <= tol
     # ------------------------------------------------------------------------------------------------------------------
 
 
@@ -280,9 +287,9 @@ def test_Ie(): # no beam source: only boundary and isotropic sources
     # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all,
         mu0, I0, phi0,
+        NQuad,
         b_pos=b_pos,
         b_neg=b_neg,
         s_poly_coeffs=s_poly_coeffs[:, :2],  # Linear
@@ -294,5 +301,6 @@ def test_Ie(): # no beam source: only boundary and isotropic sources
         u0,
         lambda tau, *args: u(tau, phi_arr, *args),
     ):
-        assert _compare_antiderivative(func, tau_arr) <= 1
+        diff, tol = _compare_antiderivative(func, tau_arr)
+        assert diff <= tol
     # ------------------------------------------------------------------------------------------------------------------

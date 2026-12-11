@@ -23,7 +23,7 @@ def every_source(Leg_coeffs_all, omega_arr, NQuad):
     WVNMLO, WVNMHI = 999, 1000
     return dict(
         tau_arr=tau_arr, omega_arr=omega_arr, NQuad=NQuad, Leg_coeffs_all=Leg_coeffs_all, mu0=0.5, I0=pi, phi0=0,
-        BDRF_Fourier_modes=[0.5],
+        BDRF=[0.5],
         s_poly_coeffs=generate_s_poly_coeffs(tau_arr, 600 + np.arange(7) * 10, WVNMLO, WVNMHI),
         b_pos=blackbody_contrib_to_BCs(700, WVNMLO, WVNMHI) * (1 - 0.5),
         b_neg=blackbody_contrib_to_BCs(550, WVNMLO, WVNMHI) + 1,  # Emissivity 1
@@ -49,8 +49,8 @@ def test_9(case):
     mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(**cases[case])
     u_at_mu = PythonicDISORT.pydisort(**cases[case], interpolate_mu=True)[-1]
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
-    diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
-    assert max(diffs.values()) <= 1
+    errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+    assert all(np.all(errors[name] <= tols[name]) for name in errors)
 
 
 def test_9corrections():
@@ -61,10 +61,10 @@ def test_9corrections():
     Leg_coeffs_all = np.vstack([((l / 3 + 4) / 7) ** np.arange(NQuad * 5) for l in np.arange(1, 7)])
     inputs = every_source(Leg_coeffs_all, 0.9 + np.arange(1, 7) * 0.01, NQuad)
     results = dict(np.load("Stamnes_results/9corrections_test.npz"))
-    all_diffs = []
+    all_errors = []
     for kwargs in ({}, dict(f_arr=Leg_coeffs_all[:, NQuad], NT_cor=True)):
         mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(**inputs, **kwargs)
         u_at_mu = PythonicDISORT.pydisort(**inputs, **kwargs, interpolate_mu=True)[-1]
-        all_diffs.append(_compare(results, mu_arr, flux_up, flux_down, u, u_at_mu))
-    diffs, diffs_NT = all_diffs
-    assert all(diffs_NT[name] < diffs[name] for name in diffs if name != "direct flux")
+        all_errors.append(_compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)[0])
+    errors, errors_NT = all_errors
+    assert all(np.max(errors_NT[name]) < np.max(errors[name]) for name in errors if name != "direct flux")

@@ -2,7 +2,7 @@ import numpy as np
 import scipy as sc
 import PythonicDISORT
 from PythonicDISORT.subroutines import (
-    _compare, blackbody_contrib_to_BCs, cache_BDRF_Fourier_modes, generate_emissivity_from_BDRF, generate_s_poly_coeffs,
+    _compare, blackbody_contrib_to_BCs, generate_emissivity_from_BDRF, generate_s_poly_coeffs,
 )
 from math import pi
 import pytest
@@ -38,14 +38,17 @@ WVNMLO, WVNMHI = 0, 80000
 s_poly_coeffs = generate_s_poly_coeffs(1, TEMPER, WVNMLO, WVNMHI, epsrel=1e-15)
 b_neg = blackbody_contrib_to_BCs(100, WVNMLO, WVNMHI, epsrel=1e-15) + 100  # Emissivity 1
 B0, HH, W = 1, 0.06, 0.6
-Hapke_BDRF_Fourier_modes = cache_BDRF_Fourier_modes(6, [
+Hapke_BDRF_Fourier_modes = [
     lambda mu, neg_mup, m=m: (sc.integrate.quad_vec(
         lambda dphi: Hapke(mu, neg_mup, dphi, B0, HH, W) * np.cos(m * dphi),
         0,
         2 * pi,
     )[0] / ((1 + (m == 0)) * pi))
     for m in range(12)
-], mu0=0.5)
+]
+# 7e: the emissivity of the surface is consistent with the BDRF in accordance with Kirchhoff's law
+emissivity = generate_emissivity_from_BDRF(6, Hapke_BDRF_Fourier_modes)
+B_surface = blackbody_contrib_to_BCs(320, WVNMLO, WVNMHI)
 
 every_source = dict(tau_arr=1, omega_arr=0.5, NQuad=12, mu0=0.5, I0=200, phi0=0)
 cases = {  # The inputs of pydisort
@@ -57,11 +60,10 @@ cases = {  # The inputs of pydisort
                s_poly_coeffs=s_poly_coeffs, b_neg=b_neg,
                b_pos=blackbody_contrib_to_BCs(320, WVNMLO, WVNMHI, epsrel=1e-15)),  # Emissivity 1
     "7d": dict(**every_source, Leg_coeffs_all=0.8 ** np.arange(24), f_arr=0.8 ** 12, NT_cor=True,
-               s_poly_coeffs=s_poly_coeffs, b_neg=b_neg, BDRF_Fourier_modes=[1]),  # Emissivity 0
+               s_poly_coeffs=s_poly_coeffs, b_neg=b_neg, BDRF=[1]),  # Emissivity 0
     "7e": dict(**every_source, Leg_coeffs_all=0.8 ** np.arange(13), f_arr=0.8 ** 12, NT_cor=True,
-               s_poly_coeffs=s_poly_coeffs, b_neg=b_neg, BDRF_Fourier_modes=Hapke_BDRF_Fourier_modes,
-               # The emissivity of the surface is consistent with the BDRF in accordance with Kirchoff's law
-               b_pos=generate_emissivity_from_BDRF(6, Hapke_BDRF_Fourier_modes[0]) * blackbody_contrib_to_BCs(320, WVNMLO, WVNMHI)),
+               s_poly_coeffs=s_poly_coeffs, b_neg=b_neg, BDRF=Hapke_BDRF_Fourier_modes,
+               b_pos=lambda mu, phi: emissivity(mu) * B_surface),
 }
 
 
@@ -71,11 +73,11 @@ def test_7(case):
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
     if case == "7e":  # Against DISOTESTAUX.f
         mu_arr, flux_up, flux_down, u0, u_at_mu = PythonicDISORT.pydisort(**cases[case], interpolate_mu=True)
-        diffs = _compare(results, mu_arr, flux_up, flux_down, None, u_at_mu)
+        errors, tols = _compare(results, mu_arr, flux_up, flux_down, None, u_at_mu)
     else:
         mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(**cases[case])
         u_at_mu = PythonicDISORT.pydisort(**cases[case], interpolate_mu=True)[-1]
-        diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+        errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
     # 7b alone allows ten times the usual tolerance for the fluxes, see `7_test.ipynb`
-    flux_limit = 10 if case == "7b" else 1
-    assert all(diff <= (flux_limit if name.endswith("flux") else 1) for name, diff in diffs.items())
+    flux_tol_factor = 10 if case == "7b" else 1
+    assert all(np.all(errors[name] <= (flux_tol_factor if name.endswith("flux") else 1) * tols[name]) for name in errors)

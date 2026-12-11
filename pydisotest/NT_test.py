@@ -30,13 +30,16 @@ tau_eval = np.concatenate([[0], tau_arr, rng.uniform(0, tau_arr[-1], 2)])
 def _pydisort(NT_cor, **kwargs):
     return PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all,
         mu0, I0, phi0,
+        NQuad,
         f_arr=f_arr,
         NT_cor=NT_cor,
         **kwargs,
     )
+
+
+# ===== Consistency tests =====
 
 def test_NT_at_quad_nodes():
     """At the quadrature nodes, the corrections which are evaluated at the `mu` values passed to `u`
@@ -48,26 +51,6 @@ def test_NT_at_quad_nodes():
         ref = u_nodes(tau_eval, phi_eval, tau_derivative_order)
         res = u(mu_arr, tau_eval, phi_eval, tau_derivative_order)
         assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
-
-
-def test_interp_NT_antiderivative():
-    """The antiderivative branch of the corrections at evaluation points must
-    integrate correctly over each layer."""
-    u = _pydisort(True, interpolate_mu=True)[4]
-    assert _compare_antiderivative(lambda tau, *args: u(mu_eval, tau, phi_eval, *args), tau_arr) <= 1
-
-
-def test_NT_derivative():
-    """The tau-derivative of the corrected intensity must match central finite differences of it,
-    at the quadrature nodes and at arbitrary `mu` (`interpolate_mu=True`), including at the
-    removable singularities of the corrections."""
-    tau_interior = np.random.default_rng(1).uniform(0.01, tau_arr[-1] - 0.01, 8)
-    u_nodes = _pydisort(True)[4]
-    assert _compare_derivative(lambda tau, *args: u_nodes(tau, phi_eval, *args), tau_interior) <= 1
-
-    u = _pydisort(True, interpolate_mu=True)[4]
-    mu = np.append(mu_eval, -mu0)
-    assert _compare_derivative(lambda tau, *args: u(mu, tau, phi_eval, *args), tau_interior) <= 1
 
 
 def test_NT_Fourier_error_passthrough():
@@ -96,6 +79,33 @@ def test_NT_Fourier_error_passthrough():
         assert np.max(np.abs(vals - ref)) <= 1e-12 * np.max(np.abs(ref))
         assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-12 * Fourier_error_ref
 
+
+# ===== Identity tests =====
+
+def test_interp_NT_antiderivative():
+    """The antiderivative branch of the corrections at evaluation points must
+    integrate correctly over each layer."""
+    u = _pydisort(True, interpolate_mu=True)[4]
+    diff, tol = _compare_antiderivative(lambda tau, *args: u(mu_eval, tau, phi_eval, *args), tau_arr)
+    assert diff <= tol
+
+
+def test_NT_derivative():
+    """The tau-derivative of the corrected intensity must match central finite differences of it,
+    at the quadrature nodes and at arbitrary `mu` (`interpolate_mu=True`), including at the
+    removable singularities of the corrections."""
+    tau_interior = np.random.default_rng(1).uniform(0.01, tau_arr[-1] - 0.01, 8)
+    u_nodes = _pydisort(True)[4]
+    diff, tol = _compare_derivative(lambda tau, *args: u_nodes(tau, phi_eval, *args), tau_interior)
+    assert diff <= tol
+
+    u = _pydisort(True, interpolate_mu=True)[4]
+    mu = np.append(mu_eval, -mu0)
+    diff, tol = _compare_derivative(lambda tau, *args: u(mu, tau, phi_eval, *args), tau_interior)
+    assert diff <= tol
+
+
+# ===== Singularity tests =====
 
 def test_interp_NT_singularity_continuity():
     """The NT corrections' removable singularities at mu = -mu0 (TMS) and at the
@@ -150,9 +160,9 @@ def test_NT_mu0_at_quadrature_node():
     def solve(m0):
         return PythonicDISORT.pydisort(
             tau_arr, omega_arr,
-            NQuad,
             Leg_coeffs_all,
             m0, I0, phi0,
+            NQuad,
             f_arr=f_arr,
             NT_cor=True,
         )[4]

@@ -2,6 +2,8 @@ from PythonicDISORT.subroutines import (
     _mathscr_v_coeffs,
     _poly_tau_derivative,
     _Fourier_error,
+    compute_BC_Fourier_modes,
+    compute_BDRF_Fourier_modes,
 )
 from PythonicDISORT._solve_for_gen_and_part_sols import _solve_for_gen_and_part_sols
 from PythonicDISORT._solve_for_coeffs import _solve_for_coeffs
@@ -13,6 +15,7 @@ from math import pi
 def _assemble_intensity_and_fluxes(
     scaled_omega_arr,                   # Delta-scaled single-scattering albedos
     tau_arr,                            # Lower boundary of layers
+    tau_arr_with_0,                     # Lower boundary of layers with 0 inserted in front
     scaled_tau_arr_with_0,              # Delta-scaled lower boundary of layers with 0 inserted in front
     mu_arr_pos,                         # Upper hemisphere quadrature nodes (cosine polar angles)
     M_inv, W,                           # 1) 1 / `mu_arr_pos`; 2) quadrature weights for each hemisphere
@@ -20,21 +23,23 @@ def _assemble_intensity_and_fluxes(
     NFourier, NLayers, NBDRF,           # Number of 1) intensity Fourier modes; 2) layers; 3) BDRF Fourier modes
     is_atmos_multilayered,              # Is the atmosphere multilayered?
     weighted_scaled_Leg_coeffs,         # Weighted and delta-scaled Legendre coefficients
-    BDRF_Fourier_modes,                 # BDRF Fourier modes
+    BDRF,                               # BDRF Fourier modes (list) or BDRF (function)
+    Nphi_BDRF,                          # Number of quadrature nodes for the Fourier modes of a BDRF function
     mu0, I0, I0_div_4pi, phi0,          # Direct beam parameters
     there_is_beam_source,               # Is there a beam source?
     mu0_arr,                            # Cosine of the direct beam in each layer
     slant_tau_arr_with_0,               # Slant optical depth of the direct beam at each layer boundary
     scaled_mu0_arr,                     # Cosine of the direct beam in each delta-scaled layer
     scaled_slant_tau_arr_with_0,        # Slant optical depth of the direct beam at each delta-scaled layer boundary
-    b_pos, b_neg,                       # Dirichlet BCs
-    b_pos_is_scalar, b_neg_is_scalar,   # Is each Dirichlet BCs scalar and so isotropic?
-    b_pos_is_vector, b_neg_is_vector,   # Is each Dirichlet BCs vector?
+    beam_arr_with_0,                    # Transmittance of the direct beam at each delta-scaled layer boundary
+    b_pos, b_neg,                       # Dirichlet BCs (floats or functions)
+    Nphi_bpos, Nphi_bneg,               # Number of quadrature nodes for the Fourier modes of each BC function
     scaled_s_poly_coeffs,               # Delta-scaled polynomial coefficients of isotropic source
     there_is_iso_source,                # Is there an isotropic source?
     scale_tau,                          # Delta-scale factor for tau
+    process_tau,                        # Checks `tau` and `tau_derivative_order`; gives the layer index and delta-scaled `tau`
     only_flux,                          # Only compute fluxes?
-    use_banded_solver_NLayers,          # Number of layers above or equal which to use `scipy.linalg.solve_banded`
+    use_banded_solver_NLayers,          # Number of layers above or equal which to use the banded solver
     cache_asso_leg,                     # Associated Legendre table cache mode: None, "no_mu0" or "mu0"
     interpolate_mu,                     # Should the intensity functions take `mu` as an argument?
 ):
@@ -57,6 +62,7 @@ def _assemble_intensity_and_fluxes(
     | ------------------------------ | -------------------------------------------- |
     | `scaled_omega_arr`             | `NLayers`                                    |
     | `tau_arr`                      | `NLayers`                                    |
+    | `tau_arr_with_0`               | `NLayers + 1`                                |
     | `scaled_tau_arr_with_0`        | `NLayers + 1`                                |
     | `mu_arr_pos`                   | `NQuad/2`                                    |
     | `M_inv`                        | `NQuad/2`                                    |
@@ -70,7 +76,8 @@ def _assemble_intensity_and_fluxes(
     | `NBDRF`                        | scalar                                       |
     | `is_atmos_multilayered`        | boolean                                      |
     | `weighted_scaled_Leg_coeffs`   | `NLayers x NLeg`                             |
-    | `BDRF_Fourier_modes`           | `NBDRF`                                      |
+    | `BDRF`                         | `NBDRF` or function                          |
+    | `Nphi_BDRF`                    | scalar                                       |
     | `mu0`                          | scalar                                       |
     | `I0`                           | scalar                                       |
     | `I0_div_4pi`                   | scalar                                       |
@@ -80,15 +87,15 @@ def _assemble_intensity_and_fluxes(
     | `slant_tau_arr_with_0`         | `NLayers + 1` or `None`                      |
     | `scaled_mu0_arr`               | `NLayers` or `None`                          |
     | `scaled_slant_tau_arr_with_0`  | `NLayers + 1` or `None`                      |
-    | `b_pos`                        | `NQuad/2 x NFourier` or `NQuad/2` or scalar  |
-    | `b_neg`                        | `NQuad/2 x NFourier` or `NQuad/2` or scalar  |
-    | `b_pos_is_scalar`              | boolean                                      |
-    | `b_neg_is_scalar`              | boolean                                      |
-    | `b_pos_is_vector`              | boolean                                      |
-    | `b_neg_is_vector`              | boolean                                      |
+    | `beam_arr_with_0`              | `NLayers + 1` or `None`                      |
+    | `b_pos`                        | scalar or function                           |
+    | `b_neg`                        | scalar or function                           |
+    | `Nphi_bpos`                    | scalar                                       |
+    | `Nphi_bneg`                    | scalar                                       |
     | `scaled_s_poly_coeffs`         | `NLayers x Nscoeffs`                         |
     | `there_is_iso_source`          | boolean                                      |
     | `scale_tau`                    | `NLayers`                                    |
+    | `process_tau`                  | function                                     |
     | `only_flux`                    | boolean                                      |
     | `use_banded_solver_NLayers`    | scalar                                       |
     | `cache_asso_leg`               | None, "no_mu0" or "mu0"                      |
@@ -101,6 +108,11 @@ def _assemble_intensity_and_fluxes(
     | `K_collect`        | `NFourier x NLayers x NQuad`           |
     | `B_collect`        | `NFourier x NLayers x NQuad` or `None` |
     | `mathscr_v_coeffs` | `NLayers x NQuad x Nscoeffs` or `None` |
+    | `BDRF_at_nodes`    | `min(NFourier, NBDRF) x NQuad/2 x NQuad/2` |
+    | `BDRF_at_mu0`      | `NBDRF x NQuad/2 x 1` or `None`        |
+    | `reflected_beam`   | scalar or `None`                       | The direct beam which the BDRF reflects, without the BDRF
+    | `b_pos_at_nodes`   | `NFourier x NQuad/2`                   | Fourier modes of `b_pos` at the upward quadrature nodes
+    | `b_neg_at_nodes`   | `NFourier x NQuad/2`                   | Same of `b_neg` at the downward quadrature nodes
     | `C_collect`        | `NFourier x NLayers x NQuad`           |
     | `GC_collect`       | `NFourier x NLayers x NQuad x NQuad`   |
     | `tau_rates`        | `NFourier x NLayers x NQuad`           | Rate of each exponential with respect to `tau`
@@ -110,7 +122,7 @@ def _assemble_intensity_and_fluxes(
 
     # Compute all the necessary quantities
     # --------------------------------------------------------------------------------------------------------------------------
-    G_collect, K_collect, B_collect, G_inv_collect_0, asso_leg_table = _solve_for_gen_and_part_sols(
+    G_collect, K_collect, B_collect, G_inv_collect_0, asso_leg_table, omega_times_Leg = _solve_for_gen_and_part_sols(
         NFourier,
         scaled_omega_arr,
         mu_arr_pos,
@@ -124,7 +136,7 @@ def _assemble_intensity_and_fluxes(
         there_is_iso_source,
         cache_asso_leg,
     )
-    # Particular solution for isotropic internal sources (refer to section 3.6.1 of the Comprehensive Documentation)
+    # Particular solution for isotropic internal sources (refer to section 3.5.1 of the Comprehensive Documentation)
     if there_is_iso_source:
         mathscr_v_coeffs = _mathscr_v_coeffs(
             Nscoeffs,
@@ -136,6 +148,20 @@ def _assemble_intensity_and_fluxes(
     else:
         mathscr_v_coeffs = None
 
+    # The BDRF Fourier modes at the quadrature nodes and, for the direct beam, at `mu0`; all `NBDRF` of the latter, as
+    # `_boundary_beyond` reflects the direct beam by those beyond `NFourier`. The direct beam which the BDRF reflects
+    # is `mathscr_X_pos` without the BDRF, times the transmittance of the beam
+    BDRF_at_nodes = compute_BDRF_Fourier_modes(BDRF, mu_arr_pos, mu_arr_pos, min(NFourier, NBDRF), Nphi_BDRF)
+    if there_is_beam_source:
+        BDRF_at_mu0 = compute_BDRF_Fourier_modes(BDRF, mu_arr_pos, np.array([mu0]), NBDRF, Nphi_BDRF)
+        reflected_beam = 4 * mu0 * I0_div_4pi * beam_arr_with_0[-1]
+    else:
+        BDRF_at_mu0 = reflected_beam = None
+    # The Fourier modes of the BCs at the quadrature nodes, upward for `b_pos` and downward for `b_neg`
+    b_pos_at_nodes = compute_BC_Fourier_modes(b_pos, mu_arr_pos, phi0, NFourier, Nphi_bpos)
+    b_neg_at_nodes = compute_BC_Fourier_modes(b_neg, mu_arr_pos, phi0, NFourier, Nphi_bneg)
+    mu_arr_pos_times_W = mu_arr_pos * W
+
     C_collect = _solve_for_coeffs(
         NFourier,
         G_collect,
@@ -143,17 +169,15 @@ def _assemble_intensity_and_fluxes(
         B_collect,
         mathscr_v_coeffs,
         scaled_tau_arr_with_0,
-        mu_arr_pos, mu_arr_pos * W,
+        mu_arr_pos_times_W,
         N, NQuad, Nscoeffs,
         NLayers, NBDRF,
         is_atmos_multilayered,
-        BDRF_Fourier_modes,
-        mu0, I0_div_4pi,
+        BDRF_at_nodes, BDRF_at_mu0,
+        reflected_beam,
         there_is_beam_source,
-        scaled_slant_tau_arr_with_0,
-        b_pos, b_neg,
-        b_pos_is_scalar, b_neg_is_scalar,
-        b_pos_is_vector, b_neg_is_vector,
+        beam_arr_with_0,
+        b_pos_at_nodes, b_neg_at_nodes,
         there_is_iso_source,
         use_banded_solver_NLayers,
     )
@@ -165,63 +189,60 @@ def _assemble_intensity_and_fluxes(
     scaled_tau_refs = np.concatenate(
         [np.tile(scaled_tau_arr_with_0[:-1, None], N), np.tile(scaled_tau_arr_with_0[1:, None], N)], axis=1
     )
-    tau_arr_with_0 = np.concatenate([[0], tau_arr])
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Layer indices and delta-scaled `tau` of the evaluation points; nothing is cached between calls,
-    # so that the output functions hold no mutable state and may be called from several threads at once
+    # The intensity which enters the atmosphere beyond the `NFourier` solved Fourier modes: that of a BC which is a
+    # function, and the direct beam singly reflected by the BDRF (refer to sections 1.6 and 3.2.1 of the
+    # Comprehensive Documentation).
     # --------------------------------------------------------------------------------------------------------------------------
-    is_delta_scaled = np.any(scale_tau != 1)
+    reflects_beam_beyond = there_is_beam_source and (callable(BDRF) or NBDRF > NFourier)
+    if reflects_beam_beyond or callable(b_pos) or callable(b_neg):
 
-    def _process_tau(tau):
-        """Layer indices and delta-scaled `tau` for the evaluation grid `tau`."""
-        if np.any(tau < 0) or np.any(tau > tau_arr[-1]):
-            raise ValueError("tau input outside the tau range specified for the atmosphere (check `tau_arr`).")
-        # Atmospheric layer indices: smallest l with tau <= tau_arr[l]
-        l = np.searchsorted(tau_arr, tau, side="left")
-        if is_delta_scaled:
-            scaled_tau = scaled_tau_arr_with_0[l + 1] - (tau_arr[l] - tau) * scale_tau[l]
-        else:
-            scaled_tau = tau
-        return l, scaled_tau
-    # --------------------------------------------------------------------------------------------------------------------------
-
-    # Single reflection of the direct beam by the BDRF Fourier modes beyond the `NFourier` solved ones
-    # (refer to section 3.2.1 of the Comprehensive Documentation). REVIEW (2026-11-30): new.
-    # --------------------------------------------------------------------------------------------------------------------------
-    if there_is_beam_source and NBDRF > NFourier:
-        # The reflected beam at the bottom boundary, without its BDRF factor
-        reflected_beam = 4 * mu0 * I0_div_4pi * np.exp(-scaled_slant_tau_arr_with_0[-1])
-
-        def _reflected_beam_beyond(mu, tau, phi, tau_derivative_order):
-            """`tau`-derivative of order `tau_derivative_order` of the direct beam singly reflected by the BDRF Fourier
-            modes from `NFourier` on, at the upward cosines `mu` (Nmu,), the optical depths `tau` and the azimuthal
-            angles `phi`; (Nmu, Ntau, Nphi)."""
-            l, scaled_tau = _process_tau(tau)
-            modes = np.array([
-                np.full(mu.size, BDRF) if np.isscalar(BDRF) else BDRF(mu, np.array([mu0]))[:, 0]
-                for BDRF in BDRF_Fourier_modes[NFourier:]
-            ])                                                                                      # (NBDRF - NFourier, Nmu)
-            cosines = np.cos(np.arange(NFourier, NBDRF)[:, None] * (phi0 - phi)[None, :])          # (NBDRF - NFourier, Nphi)
-            # Attenuated along `mu` from the bottom boundary in the delta-scaled atmosphere
-            attenuation = np.exp(-(scaled_tau_arr_with_0[-1] - scaled_tau)[None, :] / mu[:, None]) * (
+        def _boundary_beyond(mu, b_at_mu, BDRF_at_mu_mu0, l, scaled_tau, phi, cosines, tau_derivative_order):
+            """`tau`-derivative of order `tau_derivative_order` of the intensity which enters the atmosphere beyond
+            the `NFourier` solved Fourier modes, at the cosines `mu` (Nmu,) of one hemisphere, the optical depths
+            with layer indices `l` and delta-scaled values `scaled_tau` (from `process_tau`) and the azimuthal angles
+            `phi`, given the `NFourier` Fourier modes `b_at_mu` (NFourier, Nmu) of the BC at `mu`, the cosines
+            (NFourier, Nphi) of the modes at `phi` and, if upward, the `NBDRF` BDRF Fourier modes `BDRF_at_mu_mu0` at
+            `mu` and `mu0` (NBDRF, Nmu, 1); (Nmu, Ntau, Nphi), or 0 if there is none."""
+            upward = mu[0] > 0
+            b = b_pos if upward else b_neg
+            if not (callable(b) or (upward and reflects_beam_beyond)):
+                return 0
+            # Attenuated along `mu` from the boundary in the delta-scaled atmosphere
+            from_boundary = scaled_tau_arr_with_0[-1] - scaled_tau if upward else scaled_tau
+            attenuation = np.exp(-from_boundary[None, :] / np.abs(mu)[:, None]) * (
                 scale_tau[l][None, :] / mu[:, None]
             ) ** tau_derivative_order                                                              # (Nmu, Ntau)
-            return reflected_beam * attenuation[:, :, None] * (modes.T @ cosines)[:, None, :]
+            # The intensity entering at the boundary beyond the first `NFourier` Fourier modes; (Nmu, Nphi)
+            boundary = np.zeros((mu.size, phi.size))
+            # The BC minus its first `NFourier` Fourier modes
+            if callable(b):
+                boundary += b(np.abs(mu)[:, None], phi[None, :]) - b_at_mu.T @ cosines
+            # The BDRF minus its first `NFourier` Fourier modes if it is a function, else its listed modes from the
+            # `NFourier`-th on; (Nmu, Nphi).
+            if upward and reflects_beam_beyond:
+                if callable(BDRF):
+                    BDRF_beyond = np.broadcast_to(
+                        BDRF(mu[:, None, None], np.array([mu0])[None, :, None], (phi0 - phi)[None, None, :]),
+                        (mu.size, 1, phi.size),
+                    )[:, 0, :] - BDRF_at_mu_mu0[:, :, 0].T @ cosines
+                else:
+                    BDRF_beyond = BDRF_at_mu_mu0[NFourier:, :, 0].T @ np.cos(
+                        np.arange(NFourier, NBDRF)[:, None] * (phi0 - phi)[None, :]
+                    )
+                boundary += reflected_beam * BDRF_beyond
+            return attenuation[:, :, None] * boundary[:, None, :]
     else:
-        _reflected_beam_beyond = None
+        _boundary_beyond = None
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Fourier modes of the intensity at the quadrature nodes (refer to section 3.7 of the Comprehensive Documentation)
+    # Fourier modes of the intensity at the quadrature nodes (refer to section 3.6 of the Comprehensive Documentation)
     # --------------------------------------------------------------------------------------------------------------------------
-    def _um_at_nodes(tau, tau_derivative_order, Nm, nodes):
+    def _um_at_nodes(l, scaled_tau, tau_derivative_order, Nm, nodes):
         """`tau`-derivative of order `tau_derivative_order` of the first `Nm` Fourier modes of the intensity
-        at the quadrature `nodes` (a slice of quadrature directions) and the optical depths `tau`; 
-        (Nm, number of nodes, Ntau)."""
-        if tau_derivative_order is True or tau_derivative_order not in (-1, 0, 1):
-            raise ValueError("`tau_derivative_order` must be -1 (antiderivative), 0 or 1 (derivative).")
-        l, scaled_tau = _process_tau(tau)
-
+        at the quadrature `nodes` (a slice of quadrature directions) and the optical depths with layer indices `l`
+        and delta-scaled values `scaled_tau` (from `process_tau`); (Nm, number of nodes, Ntau)."""
         exponentials = np.exp(K_collect[:Nm, l, :] * (scaled_tau[:, None] - scaled_tau_refs[l, :])[None, :, :])   # (Nm, Ntau, NQuad)
         um = np.einsum(
             "mtij, mtj -> mit",
@@ -240,11 +261,11 @@ def _assemble_intensity_and_fluxes(
             )
         return um
 
-    def _direct_beam(tau, tau_derivative_order):
+    def _direct_beam(tau, l, scaled_tau, tau_derivative_order):
         """`tau`-derivative of order `tau_derivative_order` of the intensity of the direct beam at `tau` and of
-        the same in the delta-scaled atmosphere; each (Ntau,). Their difference is the delta-scaled
+        the same in the delta-scaled atmosphere, given the layer indices `l` and delta-scaled `scaled_tau` of `tau`
+        (from `process_tau`); each (Ntau,). Their difference is the delta-scaled
         direct beam which is reclassified as diffuse (refer to section 3.8 of the Comprehensive Documentation)."""
-        l, scaled_tau = _process_tau(tau)
         if not there_is_beam_source:
             return np.zeros(tau.size), np.zeros(tau.size)
         direct_beam = I0 * (-1 / mu0_arr[l]) ** tau_derivative_order * np.exp(
@@ -256,7 +277,12 @@ def _assemble_intensity_and_fluxes(
         return direct_beam, direct_beam_scaled
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Construct the intensity function (refer to section 3.7 of the Comprehensive Documentation)
+
+#################################################### FUNCTIONS TO RETURN ########################################################
+#################################################################################################################################
+
+
+    # Construct the intensity function (refer to section 3.6 of the Comprehensive Documentation)
     # --------------------------------------------------------------------------------------------------------------------------
     def u(tau, phi, tau_derivative_order=0, return_Fourier_error=False):
         """
@@ -270,11 +296,15 @@ def _assemble_intensity_and_fluxes(
         """
         tau = np.atleast_1d(tau)
         phi = np.atleast_1d(phi)
-        um = _um_at_nodes(tau, tau_derivative_order, NFourier, slice(None))
+        l, scaled_tau = process_tau(tau, tau_derivative_order)
+        um = _um_at_nodes(l, scaled_tau, tau_derivative_order, NFourier, slice(None))
         cosines = np.cos(np.arange(NFourier)[:, None] * (phi0 - phi)[None, :])
         u = (um.reshape(NFourier, -1).T @ cosines).reshape(NQuad, tau.size, phi.size)
-        if _reflected_beam_beyond is not None:
-            u[:N] += _reflected_beam_beyond(mu_arr_pos, tau, phi, tau_derivative_order)
+        if _boundary_beyond is not None:
+            u[:N] += _boundary_beyond(
+                mu_arr_pos, b_pos_at_nodes, BDRF_at_mu0, l, scaled_tau, phi, cosines, tau_derivative_order
+            )
+            u[N:] += _boundary_beyond(-mu_arr_pos, b_neg_at_nodes, None, l, scaled_tau, phi, cosines, tau_derivative_order)
 
         if return_Fourier_error:
             return np.squeeze(u), _Fourier_error(um[-1], cosines[-1], u)
@@ -294,14 +324,17 @@ def _assemble_intensity_and_fluxes(
         Pass `tau_derivative_order = 1` or `-1` (defaults to `0`)
         to switch to the derivative or an antiderivative of this function with respect to `tau`.
         """
-        return np.squeeze(_um_at_nodes(np.atleast_1d(tau), tau_derivative_order, 1, slice(None))[0])
+        return np.squeeze(
+            _um_at_nodes(*process_tau(np.atleast_1d(tau), tau_derivative_order), tau_derivative_order, 1, slice(None))[0]
+        )
 
 
     def _act_dscale_reclassification(tau, tau_derivative_order):
         """Reclassification of delta-scaled actinic flux at `tau`; it complements `u0` in
         `subroutines.generate_diff_act_flux_funcs`. Attached to `u0` as an attribute of the same name.
         """
-        direct_beam, direct_beam_scaled = _direct_beam(np.atleast_1d(tau), tau_derivative_order)
+        tau = np.atleast_1d(tau)
+        direct_beam, direct_beam_scaled = _direct_beam(tau, *process_tau(tau, tau_derivative_order), tau_derivative_order)
         return direct_beam_scaled - direct_beam
     # --------------------------------------------------------------------------------------------------------------------------
 
@@ -314,8 +347,10 @@ def _assemble_intensity_and_fluxes(
         Pass `tau_derivative_order = 1` or `-1` (defaults to `0`)
         to switch to the derivative or an antiderivative of this function with respect to `tau`.
         """
-        u0_pos = _um_at_nodes(np.atleast_1d(tau), tau_derivative_order, 1, slice(0, N))[0]
-        flux = 2 * pi * (mu_arr_pos * W) @ u0_pos
+        u0_pos = _um_at_nodes(
+            *process_tau(np.atleast_1d(tau), tau_derivative_order), tau_derivative_order, 1, slice(0, N)
+        )[0]
+        flux = 2 * pi * mu_arr_pos_times_W @ u0_pos
 
         return np.squeeze(flux)[()]
 
@@ -329,9 +364,10 @@ def _assemble_intensity_and_fluxes(
         to switch to the derivative or an antiderivative of this function with respect to `tau`.
         """
         tau = np.atleast_1d(tau)
-        u0_neg = _um_at_nodes(tau, tau_derivative_order, 1, slice(N, None))[0]
-        direct_beam, direct_beam_scaled = _direct_beam(tau, tau_derivative_order)
-        diffuse_flux = 2 * pi * (mu_arr_pos * W) @ u0_neg + mu0 * direct_beam_scaled - mu0 * direct_beam
+        l, scaled_tau = process_tau(tau, tau_derivative_order)
+        u0_neg = _um_at_nodes(l, scaled_tau, tau_derivative_order, 1, slice(N, None))[0]
+        direct_beam, direct_beam_scaled = _direct_beam(tau, l, scaled_tau, tau_derivative_order)
+        diffuse_flux = 2 * pi * mu_arr_pos_times_W @ u0_neg + mu0 * direct_beam_scaled - mu0 * direct_beam
 
         return (
             np.squeeze(diffuse_flux)[()],
@@ -339,34 +375,36 @@ def _assemble_intensity_and_fluxes(
         )
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Intensities at arbitrary polar angles by the integration of the source function (refer to section 3.7.1)
+    # Intensities at arbitrary polar angles by the integration of the source function (refer to section 3.6.1)
     # --------------------------------------------------------------------------------------------------------------------------
     u0._act_dscale_reclassification = _act_dscale_reclassification  # Attach the function
     u0.tau_arr = tau_arr  # Before `u0` is replaced below: `generate_diff_act_flux_funcs` reads it from `u0._at_quad_nodes`
     if interpolate_mu:
         u0_at_nodes = u0
         u0, u = _build_IotS(
-            _process_tau,
-            _reflected_beam_beyond,
-            _um_at_nodes(tau_arr[-1:], 0, NFourier, slice(N, None))[:, :, 0],
-            asso_leg_table,
+            process_tau,
+            _boundary_beyond,
+            _um_at_nodes(*process_tau(tau_arr[-1:], 0), 0, NFourier, slice(N, None))[:, :, 0],
+            asso_leg_table, omega_times_Leg,
             G_collect, K_collect, B_collect, C_collect, mathscr_v_coeffs,
-            scaled_tau_arr_with_0, scale_tau,
-            mu_arr_pos, W,
+            scaled_tau_arr_with_0, scaled_tau_refs, scale_tau,
+            mu_arr_pos, W, mu_arr_pos_times_W,
             N, NQuad, NLeg, Nscoeffs,
             NFourier, NLayers, NBDRF,
-            scaled_omega_arr, weighted_scaled_Leg_coeffs,
-            BDRF_Fourier_modes,
+            BDRF, Nphi_BDRF,
             mu0, I0_div_4pi, phi0,
             there_is_beam_source,
-            scaled_mu0_arr, scaled_slant_tau_arr_with_0,
+            scaled_mu0_arr, beam_arr_with_0,
+            reflected_beam,
             b_pos, b_neg,
-            b_pos_is_scalar, b_neg_is_scalar,
+            Nphi_bpos, Nphi_bneg,
             scaled_s_poly_coeffs,
             there_is_iso_source,
         )
         # `subroutines.generate_diff_act_flux_funcs` integrates the zeroth Fourier mode at the quadrature nodes
         u0._at_quad_nodes = u0_at_nodes  # Attach the function
+        # Hereafter `_um_at_nodes` serves only the fluxes and `u0_at_nodes`, i.e. the zeroth Fourier mode, so free the rest.
+        GC_collect = GC_collect[:1].copy()
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Attach other useful attributes

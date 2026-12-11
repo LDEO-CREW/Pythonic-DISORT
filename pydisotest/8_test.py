@@ -27,14 +27,14 @@ def test_8(case):
     print()
     tau_arr, omega_arr = cases[case]
     mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr, NQuad, Leg_coeffs_all, 0, 0, 0, b_neg=b_neg,
+        tau_arr, omega_arr, Leg_coeffs_all, 0, 0, 0, NQuad, b_neg=b_neg,
     )
     u_at_mu = PythonicDISORT.pydisort(
-        tau_arr, omega_arr, NQuad, Leg_coeffs_all, 0, 0, 0, b_neg=b_neg, interpolate_mu=True,
+        tau_arr, omega_arr, Leg_coeffs_all, 0, 0, 0, NQuad, b_neg=b_neg, interpolate_mu=True,
     )[-1]
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
-    diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
-    assert max(diffs.values()) <= 1
+    errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+    assert all(np.all(errors[name] <= tols[name]) for name in errors)
 
 
 def test_8ARTS_A():
@@ -94,5 +94,5 @@ def test_8ARTS_B(ifreq):
     mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(**inputs)
     u_at_mu = PythonicDISORT.pydisort(**inputs, interpolate_mu=True)[-1]
     results = dict(np.load("Stamnes_results/8ARTS_B" + str(ifreq) + "_test.npz"))
-    diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
-    assert max(diffs.values()) <= 1
+    errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+    assert all(np.all(errors[name] <= tols[name]) for name in errors)

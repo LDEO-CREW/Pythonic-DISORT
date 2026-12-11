@@ -6,6 +6,9 @@ from math import pi
 # Test Problem 11: Single-Layer vs. Multiple Layers
 # ======================================================================================================
 
+
+# ===== Consistency tests =====
+
 def test_11a():
     ######################################### PYDISORT ARGUMENTS #######################################
     tau_arr = np.arange(16) / 2 + 0.5
@@ -22,14 +25,14 @@ def test_11a():
     NT_cor = True
     b_neg=1
     b_pos=1
-    BDRF_Fourier_modes=[lambda mu, neg_mup: np.full((mu.size, neg_mup.size), 1)]
+    BDRF=[lambda mu, neg_mup: np.full((mu.size, neg_mup.size), 1)]
     s_poly_coeffs=np.tile(np.array([6, 7]), (NLayers, 1))
 
     # Optional (unused)
     NLeg=None
     NFourier=None
     only_flux=False
-    use_banded_solver_NLayers=10
+    use_banded_solver_NLayers=5
 
     ####################################################################################################
     
@@ -41,26 +44,26 @@ def test_11a():
     # Call pydisort function
     flux_up_1layer, flux_down_1layer, u0, u_1layer = PythonicDISORT.pydisort(
         tau_arr[-1], omega_arr[0],
-        NQuad,
         Leg_coeffs_all[0, :],
         mu0, I0, phi0,
+        NQuad,
         b_pos=b_pos,
         b_neg=b_neg,
         f_arr=f_arr[0],
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
+        BDRF=BDRF,
         s_poly_coeffs=s_poly_coeffs[0, :],
         NT_cor=True,
     )[1:]
 
     flux_up_16layers, flux_down_16layers, u0, u_16layers = PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all,
         mu0, I0, phi0,
+        NQuad,
         b_pos=b_pos,
         b_neg=b_neg,
         f_arr=f_arr,
-        BDRF_Fourier_modes=BDRF_Fourier_modes,
+        BDRF=BDRF,
         s_poly_coeffs=s_poly_coeffs,
         NT_cor=True,
     )[1:]

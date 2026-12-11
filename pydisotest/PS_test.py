@@ -54,9 +54,9 @@ def _pydisort_C(**kwargs):
     kwargs.setdefault("radii_arr", radii_arr_C)
     return PythonicDISORT.pydisort(
         tau_arr_C, np.full(tau_arr_C.size, 0.99999),
-        NQuad_C,
         Leg_coeffs_all_C,
         mu0, I0, 0,
+        NQuad_C,
         **kwargs,
     )
 
@@ -65,14 +65,16 @@ def _pydisort(Leg_coeffs_all, **kwargs):
     kwargs.setdefault("radii_arr", radii_arr)
     return PythonicDISORT.pydisort(
         tau_arr, omega_arr,
-        NQuad,
         Leg_coeffs_all,
         mu0, I0, phi0,
+        NQuad,
         f_arr=Leg_coeffs_all[:, NQuad],
-        BDRF_Fourier_modes=[albedo],
+        BDRF=[albedo],
         **kwargs,
     )
 
+
+# ===== Accuracy tests =====
 
 @pytest.mark.parametrize("case", ["A", "B", "C"])
 def test_PS_vs_Stamnes_DISORT(case):
@@ -95,13 +97,15 @@ def test_PS_vs_Stamnes_DISORT(case):
     results = dict(np.load("Stamnes_results/PS" + case + "_test.npz"))
     mu_arr, flux_up, flux_down, u0, u = solve()
     u_at_mu = solve(interpolate_mu=True)[-1]
-    diffs = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
-    assert max(diffs.values()) <= 1
+    errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
+    assert all(np.all(errors[name] <= tols[name]) for name in errors)
 
     # The plane-parallel solution is far from these results, i.e. the correction matters for this test
     flup = results["flup"]
     assert np.max(np.abs(solve(radii_arr=np.array([]))[1](results["utau"]) - flup)) / np.max(np.abs(flup)) > 5e-2
 
+
+# ===== Consistency tests =====
 
 def test_PS_plane_parallel_limits():
     # The correction vanishes as the radii grow, and for an overhead sun
@@ -114,11 +118,11 @@ def test_PS_plane_parallel_limits():
                 outputs.append(
                     PythonicDISORT.pydisort(
                         tau_arr, omega_arr,
-                        NQuad,
                         Leg_coeffs_all_B,
                         mu0_test, I0, phi0,
+                        NQuad,
                         f_arr=Leg_coeffs_all_B[:, NQuad],
-                        BDRF_Fourier_modes=[albedo],
+                        BDRF=[albedo],
                         radii_arr=radii,
                         **kwargs,
                     )
@@ -131,6 +135,21 @@ def test_PS_plane_parallel_limits():
                 res = u_PS(*args, tau_test_arr, phi_arr, tau_derivative_order)
                 assert np.max(np.abs(res - ref)) < 1e-8 * np.max(np.abs(ref))
 
+
+def test_PS_NT():
+    print()
+    # With the pseudo-spherical correction the NT corrections exclude the IMS correction, which applies only to
+    # downward directions. In the plane-parallel limit the upward intensities therefore match those with the
+    # plane-parallel NT corrections, and the downward intensities do not.
+    Leg_coeffs_all = np.array([0.2, 0.5, 0.7, 0.8, 0.75, 0.6])[:, None] ** np.arange(2 * NQuad)[None, :]
+    u_PS = _pydisort(Leg_coeffs_all, NT_cor=True, radii_arr=1e12 * earth_radius + altitudes)[-1](tau_test_arr, phi_arr)
+    u_PP = _pydisort(Leg_coeffs_all, NT_cor=True, radii_arr=np.array([]))[-1](tau_test_arr, phi_arr)
+    N = NQuad // 2
+    assert np.max(np.abs(u_PS[:N] - u_PP[:N])) < 1e-8 * np.max(np.abs(u_PP[:N]))
+    assert not np.allclose(u_PS[N:], u_PP[N:])
+
+
+# ===== Identity tests =====
 
 def test_PS_direct_beam():
     # The direct flux is mu0 * I0 * exp(-slant optical depth); at the layer boundaries the slant optical depth
@@ -161,28 +180,10 @@ def test_PS_derivatives():
         lambda tau, *args: u_at_mu(mu_test_arr, tau, phi_arr, *args),
     )
     for func in funcs:
-        assert _compare_derivative(func, tau_test_arr) <= 1
-        assert _compare_antiderivative(func, tau_arr) <= 1
-
-
-def test_PS_input_checks_and_NT():
-    print()
-    with pytest.raises(ValueError):
-        _pydisort(Leg_coeffs_all_B, radii_arr=radii_arr[:-1])  # One radius per layer boundary is required
-    with pytest.raises(ValueError):
-        _pydisort(Leg_coeffs_all_B, radii_arr=radii_arr[::-1])  # The radii must decrease from top to bottom
-    with pytest.raises(ValueError):
-        _pydisort(Leg_coeffs_all_B, radii_arr=altitudes)  # Altitudes are not radii: the bottom one is zero
-
-    # With the pseudo-spherical correction the NT corrections exclude the IMS correction, which applies only to
-    # downward directions. In the plane-parallel limit the upward intensities therefore match those with the
-    # plane-parallel NT corrections, and the downward intensities do not.
-    Leg_coeffs_all = np.array([0.2, 0.5, 0.7, 0.8, 0.75, 0.6])[:, None] ** np.arange(2 * NQuad)[None, :]
-    u_PS = _pydisort(Leg_coeffs_all, NT_cor=True, radii_arr=1e12 * earth_radius + altitudes)[-1](tau_test_arr, phi_arr)
-    u_PP = _pydisort(Leg_coeffs_all, NT_cor=True, radii_arr=np.array([]))[-1](tau_test_arr, phi_arr)
-    N = NQuad // 2
-    assert np.max(np.abs(u_PS[:N] - u_PP[:N])) < 1e-8 * np.max(np.abs(u_PP[:N]))
-    assert not np.allclose(u_PS[N:], u_PP[N:])
+        diff, tol = _compare_derivative(func, tau_test_arr)
+        assert diff <= tol
+        diff, tol = _compare_antiderivative(func, tau_arr)
+        assert diff <= tol
 
 
 def test_PS_TMS():
@@ -243,3 +244,15 @@ def test_PS_TMS():
         ):
             ref = np.array([[TMS(mu, tau) for tau in taus] for mu in mus])
             assert np.max(np.abs(np.reshape(result, ref.shape) - ref)) < 1e-12 * np.max(np.abs(ref))
+
+
+# ===== Input-handling tests =====
+
+def test_PS_input_checks():
+    print()
+    with pytest.raises(ValueError):
+        _pydisort(Leg_coeffs_all_B, radii_arr=radii_arr[:-1])   # One radius per layer boundary is required
+    with pytest.raises(ValueError):
+        _pydisort(Leg_coeffs_all_B, radii_arr=radii_arr[::-1])  # The radii must decrease from top to bottom
+    with pytest.raises(ValueError):
+        _pydisort(Leg_coeffs_all_B, radii_arr=altitudes)        # Altitudes are not radii: the bottom one is zero
