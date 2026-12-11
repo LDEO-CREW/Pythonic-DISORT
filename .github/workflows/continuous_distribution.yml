@@ -5,7 +5,11 @@ on:
       - published
 
 jobs:
+  tests:
+    uses: ./.github/workflows/continuous_integration.yml
+
   build-artifacts:
+    needs: tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

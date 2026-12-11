@@ -7,6 +7,7 @@ on:
   push:
   pull_request:
     branches: [ "main" ]
+  workflow_call:  # By continuous_distribution.yml, before uploading to PyPI
 
 jobs:
   build:
@@ -22,7 +23,8 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
         deps: [latest]
         include:
-          # The minimum versions of NumPy and SciPy (pyproject.toml)
+          # The minimum versions of NumPy and SciPy (pyproject.toml). NumPy 1.23.5 bundles OpenBLAS 0.3.20, which gives
+          # wrong results on the Intel Xeon 6 runners
           - os: ubuntu-24.04
             python-version: "3.10"
             deps: minimum
@@ -38,7 +40,7 @@ jobs:
         python -m pip install --upgrade pip
         python -m pip install .
         python -m pip install pytest flake8
-        if [ "${{ matrix.deps }}" = minimum ]; then python -m pip install numpy==1.23.5 scipy==1.15.0; fi
+        if [ "${{ matrix.deps }}" = minimum ]; then python -m pip install numpy==1.24.4 scipy==1.15.0; fi
         if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
     - name: Lint with flake8
       run: |

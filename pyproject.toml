@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 dependencies = [
-  "numpy>=1.23.5",
+  "numpy>=1.24.4",
   "scipy>=1.15.0",
 ]
 name = "PythonicDISORT"
-version = "2.0"
+version = "2.0.1"
 authors = [
   { name="Dion HO Jia Xu", email="dh3065@columbia.edu" },
 ]

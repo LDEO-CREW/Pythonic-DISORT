@@ -1,7 +1,7 @@
 [![Run PyTests](https://github.com/LDEO-CREW/Pythonic-DISORT/actions/workflows/continuous_integration.yml/badge.svg)](https://github.com/LDEO-CREW/Pythonic-DISORT/actions/workflows/continuous_integration.yml)
 [![DOI](https://joss.theoj.org/papers/10.21105/joss.06442/status.svg)](https://doi.org/10.21105/joss.06442)
 
-**Version 2.0 changelog:** https://github.com/LDEO-CREW/Pythonic-DISORT/releases/tag/v2.0
+**Version 2.0.1 changelog:** https://github.com/LDEO-CREW/Pythonic-DISORT/releases/tag/v2.0.1
 
 # Introduction
 The PythonicDISORT package is a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation 
@@ -68,7 +68,7 @@ These notebooks double up as examples of how to use PythonicDISORT. The tests wh
 
 ## Requirements to run PythonicDISORT
 * Python 3.10+
-* `numpy >= 1.23.5`
+* `numpy >= 1.24.4`
 * `scipy >= 1.15.0`
 * (OPTIONAL) `pytest >= 6.2.5` (Required to use the command `pytest`, see *PyTest and examples of how to use PythonicDISORT*)
 
