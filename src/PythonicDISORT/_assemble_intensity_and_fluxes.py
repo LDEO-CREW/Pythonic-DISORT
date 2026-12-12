@@ -191,7 +191,7 @@ def _assemble_intensity_and_fluxes(
     )
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # The intensity which enters the atmosphere beyond the `NFourier` solved Fourier modes: that of a BC which is a
+    # The intensity which enters the atmosphere beyond the `NFourier` resolved modes: that of a BC which is a
     # function, and the direct beam singly reflected by the BDRF (refer to sections 1.6 and 3.2.1 of the
     # Comprehensive Documentation).
     # --------------------------------------------------------------------------------------------------------------------------
@@ -200,9 +200,9 @@ def _assemble_intensity_and_fluxes(
 
         def _boundary_beyond(mu, b_at_mu, BDRF_at_mu_mu0, l, scaled_tau, phi, cosines, tau_derivative_order):
             """`tau`-derivative of order `tau_derivative_order` of the intensity which enters the atmosphere beyond
-            the `NFourier` solved Fourier modes, at the cosines `mu` (Nmu,) of one hemisphere, the optical depths
+            the `NFourier` solved modes, at the cosines `mu` (Nmu,) of one hemisphere, the optical depths
             with layer indices `l` and delta-scaled values `scaled_tau` (from `process_tau`) and the azimuthal angles
-            `phi`, given the `NFourier` Fourier modes `b_at_mu` (NFourier, Nmu) of the BC at `mu`, the cosines
+            `phi`, given the `NFourier` modes `b_at_mu` (NFourier, Nmu) of the BC at `mu`, the cosines
             (NFourier, Nphi) of the modes at `phi` and, if upward, the `NBDRF` BDRF Fourier modes `BDRF_at_mu_mu0` at
             `mu` and `mu0` (NBDRF, Nmu, 1); (Nmu, Ntau, Nphi), or 0 if there is none."""
             upward = mu[0] > 0
@@ -214,12 +214,12 @@ def _assemble_intensity_and_fluxes(
             attenuation = np.exp(-from_boundary[None, :] / np.abs(mu)[:, None]) * (
                 scale_tau[l][None, :] / mu[:, None]
             ) ** tau_derivative_order                                                              # (Nmu, Ntau)
-            # The intensity entering at the boundary beyond the first `NFourier` Fourier modes; (Nmu, Nphi)
+            # The intensity entering at the boundary beyond the first `NFourier` modes; (Nmu, Nphi)
             boundary = np.zeros((mu.size, phi.size))
-            # The BC minus its first `NFourier` Fourier modes
+            # The BC minus its first `NFourier` modes
             if callable(b):
                 boundary += b(np.abs(mu)[:, None], phi[None, :]) - b_at_mu.T @ cosines
-            # The BDRF minus its first `NFourier` Fourier modes if it is a function, else its listed modes from the
+            # The BDRF minus its first `NFourier` modes if it is a function, else its listed modes from the
             # `NFourier`-th on; (Nmu, Nphi).
             if upward and reflects_beam_beyond:
                 if callable(BDRF):
@@ -284,6 +284,21 @@ def _assemble_intensity_and_fluxes(
 
     # Construct the intensity function (refer to section 3.6 of the Comprehensive Documentation)
     # --------------------------------------------------------------------------------------------------------------------------
+    # Split out of `u` so that `_NT_corrections` gets the last Fourier mode for its Fourier error
+    def _u_with_last_mode(tau, phi, tau_derivative_order):
+        """`u` at the 1-D arrays `tau` and `phi`, unsqueezed (NQuad, Ntau, Nphi), with its last Fourier mode
+        (NQuad, Ntau) and that mode's cosines at `phi` (Nphi,)."""
+        l, scaled_tau = process_tau(tau, tau_derivative_order)
+        um = _um_at_nodes(l, scaled_tau, tau_derivative_order, NFourier, slice(None))
+        cosines = np.cos(np.arange(NFourier)[:, None] * (phi0 - phi)[None, :])
+        u = (um.reshape(NFourier, -1).T @ cosines).reshape(NQuad, tau.size, phi.size)
+        if _boundary_beyond is not None:
+            u[:N] += _boundary_beyond(
+                mu_arr_pos, b_pos_at_nodes, BDRF_at_mu0, l, scaled_tau, phi, cosines, tau_derivative_order
+            )
+            u[N:] += _boundary_beyond(-mu_arr_pos, b_neg_at_nodes, None, l, scaled_tau, phi, cosines, tau_derivative_order)
+        return u, um[-1], cosines[-1]
+
     def u(tau, phi, tau_derivative_order=0, return_Fourier_error=False):
         """
         Intensity function with arguments `(tau, phi)` of types `(array or float, array or float)`.
@@ -294,22 +309,12 @@ def _assemble_intensity_and_fluxes(
         Cauchy / Fourier convergence evaluation (type: float) for the last Fourier term,
         i.e. to return the tuple `(intensity, error)`.
         """
-        tau = np.atleast_1d(tau)
-        phi = np.atleast_1d(phi)
-        l, scaled_tau = process_tau(tau, tau_derivative_order)
-        um = _um_at_nodes(l, scaled_tau, tau_derivative_order, NFourier, slice(None))
-        cosines = np.cos(np.arange(NFourier)[:, None] * (phi0 - phi)[None, :])
-        u = (um.reshape(NFourier, -1).T @ cosines).reshape(NQuad, tau.size, phi.size)
-        if _boundary_beyond is not None:
-            u[:N] += _boundary_beyond(
-                mu_arr_pos, b_pos_at_nodes, BDRF_at_mu0, l, scaled_tau, phi, cosines, tau_derivative_order
-            )
-            u[N:] += _boundary_beyond(-mu_arr_pos, b_neg_at_nodes, None, l, scaled_tau, phi, cosines, tau_derivative_order)
-
+        u, um_last, cos_last = _u_with_last_mode(np.atleast_1d(tau), np.atleast_1d(phi), tau_derivative_order)
         if return_Fourier_error:
-            return np.squeeze(u), _Fourier_error(um[-1], cosines[-1], u)
+            return np.squeeze(u), _Fourier_error(um_last, cos_last, u)
         else:
             return np.squeeze(u)
+    u._with_last_mode = _u_with_last_mode  # Attached for `_NT_corrections`
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Construct u0

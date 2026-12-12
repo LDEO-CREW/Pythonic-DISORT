@@ -1,4 +1,5 @@
 from PythonicDISORT import subroutines
+from PythonicDISORT._solve_for_gen_and_part_sols import _asso_leg_table_by_offset
 
 import numpy as np
 import scipy as sc
@@ -15,9 +16,10 @@ def _NT_corrections(
     omega_arr,                          # Single-scattering albedos
     f_arr,                              # Fractional scattering into peak for each layer
     Leg_coeffs_all,                     # All available unweighted phase function Legendre coefficients
+    weighted_scaled_Leg_coeffs,         # Weighted and delta-scaled Legendre coefficients
     NLeg, NLeg_all,                     # Number of phase function Legendre coefficients 1) used by the solver; 2) available
+    NFourier,                           # Number of intensity Fourier modes
     NLayers,                            # Number of layers
-    is_atmos_multilayered,              # Is the atmosphere multilayered?
     mu_arr_pos, M_inv,                  # 1) Upper hemisphere quadrature nodes (cosine polar angles); 2) 1 / `mu_arr_pos`
     scale_tau,                          # Delta-scale factor for tau
     scaled_tau_arr_with_0,              # Delta-scaled lower boundary of layers with 0 inserted in front
@@ -53,10 +55,11 @@ def _NT_corrections(
     | `omega_arr`                    | `NLayers`                |
     | `f_arr`                        | `NLayers`                |
     | `Leg_coeffs_all`               | `NLayers x NLeg_all`     |
+    | `weighted_scaled_Leg_coeffs`   | `NLayers x NLeg`         |
     | `NLeg`                         | scalar                   |
     | `NLeg_all`                     | scalar                   |
+    | `NFourier`                     | scalar                   |
     | `NLayers`                      | scalar                   |
-    | `is_atmos_multilayered`        | boolean                  |
     | `mu_arr_pos`                   | `NQuad/2`                |
     | `M_inv`                        | `NQuad/2`                |
     | `scale_tau`                    | `NLayers`                |
@@ -76,11 +79,14 @@ def _NT_corrections(
     |          Variable            |        Type / Shape        |
     | ---------------------------- | -------------------------- |
     | `TMS_Leg_coeffs`             | `NLayers x NLeg_all`       |
+    | `TMS_mode_coeffs`            | `Nmodes x NLayers x NLeg`  |
     | `cumsum_fw`                  | `NLayers`                  |
     | `omega_f_avg`                | `NLayers + 1`              |
     | `Leg_coeffs_residue`         | `NLayers x NLeg_all`       |
     | `Leg_coeffs_residue_avg`     | `(NLayers + 1) x NLeg_all` |
     | `IMS_Leg_coeffs`             | `(NLayers + 1) x NLeg_all` |
+
+    where `Nmodes = NLeg - NFourier + 1`.
     """
     # NT corrections require a beam source, delta-M scaling (`f_arr > 0`), scattering
     # (`omega_arr > 0`) and a truncated phase function (`NLeg < NLeg_all`)
@@ -99,6 +105,16 @@ def _NT_corrections(
     TMS_Leg_coeffs = (scaled_omega_arr * I0_div_4pi / (1 - f_arr))[:, None] * (
         (2 * np.arange(NLeg_all) + 1)[None, :] * Leg_coeffs_residue
     )
+    # `u_star` lacks the modes from `NFourier` on, so the TMS correction adds them back, and the
+    # Fourier error excludes mode `NFourier - 1`. Degrees >= `NLeg` are clipped since the table is zero there
+    modes = np.arange(NFourier - 1, NLeg)
+    degrees = np.minimum(modes[:, None] + np.arange(NLeg)[None, :], NLeg - 1)       # (Nmodes, NLeg)
+    TMS_mode_coeffs = (
+        (2 - (modes == 0))[:, None, None]
+        * _asso_leg_table_by_offset(np.array([-mu0]), NLeg, NLeg)[NFourier - 1 :, None, :, 0]
+        * (scaled_omega_arr * I0_div_4pi)[None, :, None]
+        * weighted_scaled_Leg_coeffs[:, degrees].transpose(1, 0, 2)
+    )                                                                               # (Nmodes, NLayers, NLeg)
     # --------------------------------------------------------------------------------------------------------------------------
 
     # IMS corrections
@@ -129,12 +145,17 @@ def _NT_corrections(
     ###############################################################################################################################
     ##################################################### Apply NT Corrections ####################################################
 
-    def _NT_corrections_at(mu_pos, abs_mu_neg, tau, phi, tau_derivative_order, TMS_statics_pos, TMS_statics_neg):
+    def _NT_corrections_at(
+        mu_pos, abs_mu_neg, tau, phi, tau_derivative_order, TMS_statics_pos, TMS_statics_neg, TMS_modes, return_Fourier_error
+    ):
         """NT (TMS + IMS) corrections, or their `tau`-derivative of order `tau_derivative_order`, at the upward
         `mu_pos` and the downward `-abs_mu_neg`, in that order.
         Returns an (Npos + Nneg, Ntau, Nphi) array. The statics of the TMS correction of the two hemispheres
         (`_TMS_upward_statics` and `_TMS_downward_statics`) are precomputed at the quadrature nodes and are
-        otherwise `None`, in which case `_TMS_correction` computes them.
+        otherwise `None`, in which case `_TMS_correction` computes them. Likewise `TMS_modes`, i.e. `TMS_mode_coeffs`
+        times the associated Legendre table at the `mu` values (Nmodes, NLayers, Npos + Nneg), is computed here if `None`.
+        If `return_Fourier_error`, the array has an extra last column along `phi`: the same transformation of the
+        delta-M single scattering in Fourier mode `NFourier - 1`, without its cosine.
         """
         l, scaled_tau = process_tau(tau, tau_derivative_order)
         Nmu_pos = mu_pos.size
@@ -158,6 +179,19 @@ def _NT_corrections(
 
         # TMS correction for the intensity (see section 3.7.1)
         mathscr_B_series = np.moveaxis(np.reshape(TMS_Leg_coeffs @ P, (NLayers, Nmu, Nphi)), 0, 1)
+        # TMS beyond NFourier
+        if TMS_modes is None and (NFourier < NLeg or return_Fourier_error):
+            TMS_modes = TMS_mode_coeffs @ _asso_leg_table_by_offset(
+                np.concatenate([mu_pos, -abs_mu_neg]), NLeg, NLeg
+            )[NFourier - 1 :]                                                       # (Nmodes, NLayers, Nmu)
+        if NFourier < NLeg:
+            # Add back the modes from `NFourier` on, which `TMS_Leg_coeffs` subtracts but `u_star` lacks
+            mathscr_B_series += (
+                TMS_modes[1:].T.reshape(Nmu * NLayers, -1)
+                @ np.cos(np.arange(NFourier, NLeg)[:, None] * (phi0 - phi)[None, :])
+            ).reshape(Nmu, NLayers, Nphi)
+        if return_Fourier_error:
+            mathscr_B_series = np.concatenate([mathscr_B_series, TMS_modes[0].T[:, :, None]], axis=2)
         NT_corrections = _TMS_correction(
             mu_pos, abs_mu_neg,
             mathscr_B_series,
@@ -166,7 +200,7 @@ def _NT_corrections(
             scaled_thickness_arr,
             scaled_tau_arr_with_0,
             scaled_slant_tau_arr_with_0, beam_arr_with_0,
-            NLayers, is_atmos_multilayered,
+            NLayers,
             TMS_statics_pos, TMS_statics_neg,
         )
         if tau_derivative_order != 0:
@@ -185,9 +219,9 @@ def _NT_corrections(
 
         # IMS correction for the intensity (see section 3.7.2); it applies only to downward directions
         if IMS_cor and Nmu_pos < Nmu:
-            boundaries = np.unique(np.concatenate([l, l + 1])) if is_atmos_multilayered else np.array([1])
+            boundaries = np.unique(np.concatenate([l, l + 1]))
             IMS_series = IMS_Leg_coeffs[boundaries] @ P[:, Nmu_pos * Nphi :]
-            NT_corrections[Nmu_pos:, :, :] -= _IMS_correction(
+            NT_corrections[Nmu_pos:, :, :Nphi] -= _IMS_correction(  # `:Nphi` skips the extra column
                 abs_mu_neg,
                 np.reshape(IMS_series, (boundaries.size, Nmu - Nmu_pos, Nphi)), boundaries,
                 tau, l,
@@ -204,7 +238,7 @@ def _NT_corrections(
         def u_corrected(mu, tau, phi, tau_derivative_order=0, return_Fourier_error=False):
         # The corrected intensity: `u_star` plus the TMS and IMS corrections evaluated at the same `mu` values
         
-            # Snapped before `u_star` is called, so the warning is issued once
+            # Snapped once for both `u_star._with_last_mode` and the corrections
             mu = subroutines._snap_mu(np.atleast_1d(mu))
             tau = np.atleast_1d(tau)
             phi = np.atleast_1d(phi)
@@ -212,36 +246,43 @@ def _NT_corrections(
             mask_pos = mu > 0
             Nmu_pos = np.count_nonzero(mask_pos)
             if Nmu_pos == mu.size:
-                NT_corrections = _NT_corrections_at(mu, mu[:0], tau, phi, tau_derivative_order, None, None)
+                NT_corrections = _NT_corrections_at(
+                    mu, mu[:0], tau, phi, tau_derivative_order, None, None, None, return_Fourier_error
+                )
             elif Nmu_pos == 0:
-                NT_corrections = _NT_corrections_at(mu[:0], -mu, tau, phi, tau_derivative_order, None, None)
+                NT_corrections = _NT_corrections_at(
+                    mu[:0], -mu, tau, phi, tau_derivative_order, None, None, None, return_Fourier_error
+                )
             else:
                 mask_neg = ~mask_pos
                 unordered = _NT_corrections_at(
-                    mu[mask_pos], -mu[mask_neg], tau, phi, tau_derivative_order, None, None
+                    mu[mask_pos], -mu[mask_neg], tau, phi, tau_derivative_order, None, None, None, return_Fourier_error
                 )
                 # Return to the original `mu` ordering
                 NT_corrections = np.empty(np.shape(unordered))
                 NT_corrections[mask_pos] = unordered[:Nmu_pos]
                 NT_corrections[mask_neg] = unordered[Nmu_pos:]
-            NT_corrections = np.squeeze(NT_corrections)[()]
 
             # The corrected intensity
+            u_star_val, um_last, cos_last = u_star._with_last_mode(mu, tau, phi, tau_derivative_order)
+            u = u_star_val + NT_corrections[:, :, : phi.size]
             if return_Fourier_error:
-                u_star_val, Fourier_error = u_star(mu, tau, phi, tau_derivative_order, True)
-                return u_star_val + NT_corrections, Fourier_error
+                # The last Fourier term of the Fourier error excludes its delta-M single scattering,
+                # which the TMS correction computes exactly (see section 3.6)
+                return np.squeeze(u)[()], subroutines._Fourier_error(um_last - NT_corrections[:, :, -1], cos_last, u)
             else:
-                return u_star(mu, tau, phi, tau_derivative_order) + NT_corrections
+                return np.squeeze(u)[()]
         
     else:
 
         # The contributions from other layers to the TMS correction are partly precomputed at the quadrature nodes
-        if is_atmos_multilayered:
-            TMS_statics_quad_pos = _TMS_upward_statics(M_inv, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0)
-            TMS_statics_quad_neg = _TMS_downward_statics(M_inv, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0)
-        else:
-            TMS_statics_quad_pos = None
-            TMS_statics_quad_neg = None
+        TMS_statics_quad_pos = _TMS_upward_statics(M_inv, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0)
+        TMS_statics_quad_neg = _TMS_downward_statics(M_inv, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0)
+        # The Fourier modes of the delta-M single scattering if `u_star` had some modes truncated;
+        # they are only needed for the Fourier error and are only computed if it is requested
+        TMS_modes_quad = TMS_mode_coeffs @ _asso_leg_table_by_offset(
+            np.concatenate([mu_arr_pos, -mu_arr_pos]), NLeg, NLeg
+        )[NFourier - 1 :] if NFourier < NLeg else None                         # (Nmodes, NLayers, NQuad)
 
         # --------------------------------------------------------------------------------------------------------------------------
         def u_corrected(tau, phi, tau_derivative_order=0, return_Fourier_error=False):
@@ -249,19 +290,20 @@ def _NT_corrections(
         
             tau = np.atleast_1d(tau)
             phi = np.atleast_1d(phi)
-            NT_corrections = np.squeeze(
-                _NT_corrections_at(
-                    mu_arr_pos, mu_arr_pos, tau, phi, tau_derivative_order,
-                    TMS_statics_quad_pos, TMS_statics_quad_neg,
-                )
+            NT_corrections = _NT_corrections_at(
+                mu_arr_pos, mu_arr_pos, tau, phi, tau_derivative_order,
+                TMS_statics_quad_pos, TMS_statics_quad_neg, TMS_modes_quad, return_Fourier_error,
             )
 
             # The corrected intensity
+            u_star_val, um_last, cos_last = u_star._with_last_mode(tau, phi, tau_derivative_order)
+            u = u_star_val + NT_corrections[:, :, : phi.size]
             if return_Fourier_error:
-                u_star_val, Fourier_error = u_star(tau, phi, tau_derivative_order, True)
-                return u_star_val + NT_corrections, Fourier_error
+                # The last Fourier term of the Fourier error excludes its delta-M single scattering,
+                # which the TMS correction computes exactly (see section 3.6)
+                return np.squeeze(u), subroutines._Fourier_error(um_last - NT_corrections[:, :, -1], cos_last, u)
             else:
-                return u_star(tau, phi, tau_derivative_order) + NT_corrections
+                return np.squeeze(u)
 
     # `u_corrected` wraps `u_star`, so it needs its own copy of the attribute
     # that `_assemble_intensity_and_fluxes` attaches to `u_star`
@@ -316,7 +358,6 @@ def _TMS_correction(
     scaled_slant_tau_arr_with_0,    # Slant optical depth of the direct beam at each delta-scaled layer boundary
     beam_arr_with_0,                # exp(-scaled_slant_tau_arr_with_0)
     NLayers,                        # Number of layers
-    is_atmos_multilayered,          # Is the atmosphere multilayered?
     statics_pos,                    # `_TMS_upward_statics` for `mu_pos` if precomputed, else `None`
     statics_neg,                    # `_TMS_downward_statics` for `abs_mu_neg` if precomputed, else `None`
 ):
@@ -350,15 +391,16 @@ def _TMS_correction(
     scaled_tau_arr_l = scaled_tau_arr_with_0[l + 1]
     scaled_tau_arr_lm1 = scaled_tau_arr_with_0[l]
     mu0_l = scaled_mu0_arr[l]                                           # Beam cosine in the layer of each `tau`; (Ntau,)
-    if is_atmos_multilayered:
-        # The layers which contain the `tau` values. If they are few, the contributions from the other layers
-        # are summed directly for each of them, else they are accumulated by a single scan over the layers.
+    # The layers which contain the `tau` values. If they are few, the contributions from the other layers
+    # are summed directly for each of them, else they are accumulated by a single scan over the layers.
+    if NLayers > 1:
         l_uniq = np.unique(l)
         sum_directly = l_uniq.size <= 2
         l_min = int(l_uniq[0])
         l_max = int(l_uniq[-1])
 
-    solutions = []
+    # A hemisphere without `mu` values is skipped and stays empty
+    sol_pos = sol_neg = np.empty((0, l.size, Nphi))
 
     # Upward `mu`
     # --------------------------------------------------------------------------------------------------------------------------
@@ -377,7 +419,7 @@ def _TMS_correction(
         sol_pos = Bpos[:, l, :] * TMS_correction_pos[:, :, None]        # (Npos, Ntau, Nphi)
 
         # Contributions from the layers below, if some `tau` has layers below
-        if is_atmos_multilayered and l_min < NLayers - 1:
+        if NLayers > 1 and l_min < NLayers - 1:
             M_inv_pos = 1 / mu_pos
             if statics_pos is None:
                 decay_pos, coef_pos = _TMS_upward_statics(
@@ -421,8 +463,6 @@ def _TMS_correction(
             # Transmit from the bottom of the layer containing `tau` to `tau`
             expfac_pos = np.exp(M_inv_pos[:, None] * (scaled_tau - scaled_tau_arr_l)[None, :])  # (Npos, Ntau)
             sol_pos = sol_pos + Acc_pos[:, Acc_index, :] * expfac_pos[:, :, None]               # (Npos, Ntau, Nphi)
-
-        solutions.append(sol_pos)
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Downward `mu`
@@ -452,7 +492,7 @@ def _TMS_correction(
         sol_neg = Bneg[:, l, :] * TMS_correction_neg[:, :, None]            # (Nneg, Ntau, Nphi)
 
         # Contributions from the layers above, if some `tau` has layers above
-        if is_atmos_multilayered and l_max > 0:
+        if NLayers > 1 and l_max > 0:
             M_inv_neg = 1 / abs_mu_neg
             if statics_neg is None:
                 decay_neg, coef_neg = _TMS_downward_statics(
@@ -494,15 +534,9 @@ def _TMS_correction(
             # Transmit from the top of the layer containing `tau` to `tau`
             expfac_neg = np.exp(M_inv_neg[:, None] * (scaled_tau_arr_lm1 - scaled_tau)[None, :])  # (Nneg, Ntau)
             sol_neg = sol_neg + Acc_neg[:, Acc_index, :] * expfac_neg[:, :, None]                 # (Nneg, Ntau, Nphi)
-
-        solutions.append(sol_neg)
     # --------------------------------------------------------------------------------------------------------------------------
 
-    if len(solutions) == 1:
-        return solutions[0]
-    if len(solutions) == 0:
-        return np.zeros((0, l.size, Nphi))
-    return np.concatenate(solutions, axis=0)
+    return np.concatenate([sol_pos, sol_neg])
 
 
 # 17 coefficients of the Taylor series of phi2(z) = (e^z - 1 - z)/z^2 = sum_k z^k / (k + 2)!,

@@ -320,19 +320,10 @@ def _build_IotS(
         l, scaled_tau = process_tau(np.atleast_1d(tau), tau_derivative_order)
         return np.squeeze(_um(mu, l, scaled_tau, tau_derivative_order, 1, min(1, NBDRF))[0][0])[()]
 
-    def u(mu, tau, phi, tau_derivative_order=0, return_Fourier_error=False):
-        """
-        Intensity function with arguments `(mu, tau, phi)` each of type array or float.
-        Returns an ndarray with axes corresponding to variation with `mu, tau, phi` respectively.
-        Pass `tau_derivative_order = 1` or `-1` (defaults to `0`)
-        to switch to the derivative or an antiderivative of this function with respect to `tau`.
-        Pass `return_Fourier_error = True` (defaults to `False`) to also return the
-        Cauchy / Fourier convergence evaluation (type: float) for the last Fourier term,
-        i.e. to return the tuple `(intensity, error)`.
-        """
-        mu = _snap_mu(np.atleast_1d(mu))
-        tau = np.atleast_1d(tau)
-        phi = np.atleast_1d(phi)
+    # Split out of `u` so that `_NT_corrections` gets the last Fourier mode for its Fourier error
+    def _u_with_last_mode(mu, tau, phi, tau_derivative_order):
+        """`u` at the 1-D arrays `mu` (from `_snap_mu`), `tau` and `phi`, unsqueezed (Nmu, Ntau, Nphi), with its last
+        Fourier mode (Nmu, Ntau) and that mode's cosines at `phi` (Nphi,)."""
         l, scaled_tau = process_tau(tau, tau_derivative_order)
         um, b_at_mu, BDRF_at_mu = _um(mu, l, scaled_tau, tau_derivative_order, NFourier, NBDRF)
         cosines = np.cos(np.arange(NFourier)[:, None] * (phi0 - phi)[None, :])
@@ -347,10 +338,25 @@ def _build_IotS(
             u[~upward] += boundary_beyond(
                 mu[~upward], b_at_mu[:, ~upward], None, l, scaled_tau, phi, cosines, tau_derivative_order
             )
+        return u, um[-1], cosines[-1]
 
+    def u(mu, tau, phi, tau_derivative_order=0, return_Fourier_error=False):
+        """
+        Intensity function with arguments `(mu, tau, phi)` each of type array or float.
+        Returns an ndarray with axes corresponding to variation with `mu, tau, phi` respectively.
+        Pass `tau_derivative_order = 1` or `-1` (defaults to `0`)
+        to switch to the derivative or an antiderivative of this function with respect to `tau`.
+        Pass `return_Fourier_error = True` (defaults to `False`) to also return the
+        Cauchy / Fourier convergence evaluation (type: float) for the last Fourier term,
+        i.e. to return the tuple `(intensity, error)`.
+        """
+        u, um_last, cos_last = _u_with_last_mode(
+            _snap_mu(np.atleast_1d(mu)), np.atleast_1d(tau), np.atleast_1d(phi), tau_derivative_order
+        )
         if return_Fourier_error:
-            return np.squeeze(u)[()], _Fourier_error(um[-1], cosines[-1], u)
+            return np.squeeze(u)[()], _Fourier_error(um_last, cos_last, u)
         else:
             return np.squeeze(u)[()]
+    u._with_last_mode = _u_with_last_mode  # Attached for `_NT_corrections`
 
     return u0, u

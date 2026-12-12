@@ -53,31 +53,62 @@ def test_NT_at_quad_nodes():
         assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
 
 
-def test_NT_Fourier_error_passthrough():
-    """`return_Fourier_error` must pass through the NT corrections: the intensities are
-    unchanged and the Fourier error is that of the uncorrected `u`, both at the quadrature
-    nodes and at arbitrary `mu` (`interpolate_mu=True`)."""
-    u_true = _pydisort(True)[4]
-    u_false = _pydisort(False)[4]
-    u_true_at_mu = _pydisort(True, interpolate_mu=True)[4]
-    u_false_at_mu = _pydisort(False, interpolate_mu=True)[4]
+def test_NT_Fourier_error():
+    """`return_Fourier_error` leaves the intensities unchanged and, with the NT corrections, its last Fourier term
+    excludes the single scattering, which the corrections compute exactly. The Fourier error is then the relative
+    change of the corrected intensity from that term, max |u(NFourier) - u(NFourier - 1)| / |u(NFourier)|,
+    both at the quadrature nodes and at arbitrary `mu` (`interpolate_mu=True`)."""
+    print()
+    for interpolate_mu in (False, True):
+        args = (mu_eval, tau_eval, phi_eval) if interpolate_mu else (tau_eval, phi_eval)
+        for NFourier in (NQuad, NQuad // 2):
+            u = _pydisort(True, NFourier=NFourier, interpolate_mu=interpolate_mu)[-1]
+            u_prev = _pydisort(True, NFourier=NFourier - 1, interpolate_mu=interpolate_mu)[-1]
+            for tau_derivative_order in (0, -1, 1):
+                vals, Fourier_error = u(*args, tau_derivative_order, True)
+                ref = u(*args, tau_derivative_order)
+                assert np.max(np.abs(vals - ref)) <= 1e-12 * np.max(np.abs(ref))
 
-    for tau_derivative_order in (0, -1, 1):
-        Fourier_error_ref = u_false(tau_eval, phi_eval, tau_derivative_order, True)[1]
-        assert np.isscalar(Fourier_error_ref) and Fourier_error_ref >= 0
+                u_abs = np.abs(vals)
+                mask = u_abs > 1e-8 * np.max(u_abs)
+                Fourier_error_ref = np.max(np.abs(vals - u_prev(*args, tau_derivative_order))[mask] / u_abs[mask])
+                print(
+                    f"interpolate_mu={interpolate_mu}, NFourier={NFourier}, order {tau_derivative_order}: "
+                    f"Fourier error {Fourier_error:.6e}, relative change {Fourier_error_ref:.6e}"
+                )
+                assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-8 * Fourier_error_ref
 
-        vals, Fourier_error = u_true(tau_eval, phi_eval, tau_derivative_order, True)
-        ref = u_true(tau_eval, phi_eval, tau_derivative_order)
-        assert np.max(np.abs(vals - ref)) <= 1e-12 * np.max(np.abs(ref))
-        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-12 * Fourier_error_ref
 
-        Fourier_error_ref = u_false_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)[1]
-        assert np.isscalar(Fourier_error_ref) and Fourier_error_ref >= 0
-
-        vals, Fourier_error = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)
-        ref = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order)
-        assert np.max(np.abs(vals - ref)) <= 1e-12 * np.max(np.abs(ref))
-        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-12 * Fourier_error_ref
+def test_NT_NFourier_single_scattering():
+    """The NT corrections include the single scattering in every Fourier mode. In an atmosphere which scatters little
+    the single scattering dominates, so `NFourier < NLeg` may change the intensity only by
+    the multiple scattering in the dropped Fourier modes at the quadrature nodes and at
+    arbitrary `mu` (`interpolate_mu=True`)."""
+    print()
+    for interpolate_mu in (False, True):
+        args = (mu_eval, tau_eval, phi_eval) if interpolate_mu else (tau_eval, phi_eval)
+        u = {
+            NFourier: PythonicDISORT.pydisort(
+                tau_arr, 1e-3 * omega_arr,
+                Leg_coeffs_all,
+                mu0, I0, phi0,
+                NQuad,
+                f_arr=f_arr,
+                NT_cor=True,
+                NFourier=NFourier,
+                interpolate_mu=interpolate_mu,
+            )[-1]
+            for NFourier in (NQuad, NQuad // 2, 1)
+        }
+        for NFourier in (NQuad // 2, 1):
+            for tau_derivative_order in (0, -1, 1):
+                ref = u[NQuad](*args, tau_derivative_order)
+                diff = np.max(np.abs(u[NFourier](*args, tau_derivative_order) - ref))
+                print(
+                    f"interpolate_mu={interpolate_mu}, NFourier={NFourier}, order {tau_derivative_order}: "
+                    f"max diff {diff:.2e}, relative to max {diff / np.max(np.abs(ref)):.2e}"
+                )
+                assert diff <= 1e-3 * np.max(np.abs(ref))
 
 
 # ===== Identity tests =====

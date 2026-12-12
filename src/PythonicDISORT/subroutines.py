@@ -189,7 +189,7 @@ def Clenshaw_Curtis_quad(Nphi, c=0, d=(2 * pi)):
 
 
 def compute_BC_Fourier_modes(b, mu, phi0, NFourier, Nphi=256):
-    """Computes the first ``NFourier`` Fourier modes of a boundary condition (``b_pos`` or ``b_neg``)
+    """Computes the first ``NFourier`` modes of a boundary condition (``b_pos`` or ``b_neg``)
     as ``pydisort`` does, e.g. to check their convergence in ``Nphi_bpos`` or ``Nphi_bneg``.
 
     Parameters
@@ -225,7 +225,7 @@ def compute_BC_Fourier_modes(b, mu, phi0, NFourier, Nphi=256):
 
 
 def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
-    """Computes the first ``NFourier`` Fourier modes of the Bi-Directional Reflectance Function (BDRF)
+    """Computes the first ``NFourier`` modes of the Bi-Directional Reflectance Function (BDRF)
     as ``pydisort`` does, e.g. to check their convergence in ``Nphi_BDRF``.
 
     Parameters
@@ -568,13 +568,9 @@ def Planck(T, WVNM):
     not_zeros_ind = T != 0
     
     results = np.zeros(T.size)
-    if np.sum(not_zeros_ind) > 0:
-        results[~not_zeros_ind] = 0
-        
-        # Coded in this way to prevent overflow
-        expterm = np.exp(-100 * sc.constants.h * sc.constants.c * WVNM / (sc.constants.k * T[not_zeros_ind]))
-        results[not_zeros_ind] = (2e8 * sc.constants.h * sc.constants.c**2 * WVNM**3 * expterm) / (1 - expterm)
-        
+    # Coded in this way to prevent overflow
+    expterm = np.exp(-100 * sc.constants.h * sc.constants.c * WVNM / (sc.constants.k * T[not_zeros_ind]))
+    results[not_zeros_ind] = (2e8 * sc.constants.h * sc.constants.c**2 * WVNM**3 * expterm) / (1 - expterm)
     return np.squeeze(results)[()]
 
 
@@ -741,7 +737,7 @@ def _Fourier_error(um_last, cos_last, u):
 @lru_cache(maxsize=32)
 def _Fourier_weights(Nphi, NFourier):
     """Gauss-Legendre nodes in the azimuthal angle between 0 and pi, about which the BDRF and the BCs are even, and the
-    weights which take a function at them to its first ``NFourier`` Fourier modes; (Nphi,) and (Nphi, NFourier),
+    weights which take a function at them to its first ``NFourier`` modes; (Nphi,) and (Nphi, NFourier),
     read-only as they are cached."""
     phi, W_phi = Gauss_Legendre_quad(Nphi, 0, pi)
     Fourier_weights = (
