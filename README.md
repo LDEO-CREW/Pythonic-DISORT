@@ -7,6 +7,7 @@
 The PythonicDISORT package is a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation 
 in a plane-parallel, horizontally homogeneous atmosphere, with optional pseudo-spherical correction for a low sun.
 It is coded entirely in Python 3 and is a re-implementation rather than a wrapper.
+
 **As of v2.0, PythonicDISORT runs at one-third to two-thirds the speed of FORTRAN DISORT
 for typical problems (16 to 32 streams, 10 to 50 layers) while being NumPy and Scipy only**.
 PythonicDISORT is intended to be easier to install, use, and modify than FORTRAN-based Discrete Ordinates Solvers.
@@ -35,7 +36,7 @@ It is highly recommended that new users read the non-optional parts of sections 
 ## PyTest and examples of how to use PythonicDISORT
 
 Not only are there verification tests in `Pythonic-DISORT.ipynb`, 
-most of the test problems in Stamnes' `disotest.f90` (download DISORT 4.0.99 from http://www.rtatmocn.com/disort/) have also been recreated and enhanced.
+most of the test problems in Stamnes' `disotest.f90` (download DISORT 4.0.99 from http://www.rtatmocn.com/disort/) have been recreated and even enhanced.
 In these tests, the solutions from PythonicDISORT are compared against solutions 
 from a F2PY-wrapped Stamnes' DISORT (version 4.0.99; wrapper inspired by https://github.com/kconnour/pyRT_DISORT). With PyTest installed, execute the console command `pytest` 
 in the `pydisotest` directory to run these tests. The `pydisotest` directory also contains Jupyter Notebooks to show the implementation of each test.
@@ -51,8 +52,8 @@ These notebooks double up as examples of how to use PythonicDISORT. The tests wh
 * Test Problem 8: Absorbing / Isotropic-Scattering Medium (multiple layers)
 * Test Problem 9: General Emitting / Absorbing / Scattering Medium (multiple layers)
 * Test Problem 15: Multi-Layers and BDRFs
-* Test Problem PS: Pseudo-spherical correction (`radii_arr`)
-* Test Problem IotS: Intensity at arbitrary polar angles (`interpolate_mu=True`)
+* Test Problem PS: Pseudo-spherical correction
+* Test Problem IotS: Intensity at arbitrary polar angles
 
 (no corresponding Jupyter Notebook)
 * Test Problem 11: Single-Layer vs. Multiple Layers
