@@ -119,7 +119,7 @@ def pydisort(
     interpolate_mu : optional, bool
         If ``True``, the intensity functions ``u0`` and ``u`` take ``mu`` (cosine of polar angle) as their
         first argument and return the intensity at those ``mu`` values rather than at the quadrature nodes.
-        Values with ``|mu| < 1e-8`` are evaluated at ``|mu| = 1e-8`` (``mu = 0`` at ``1e-8``), with a warning.
+        Values with ``|mu| < 1e-8`` are evaluated at ``|mu| = 1e-8`` (``mu = 0`` at ``1e-8``).
     radii_arr : optional, array
         Distance of each layer boundary from the centre of the planet, from the top boundary to the
         bottom boundary (``NLayers + 1`` values), in any unit of length for pseudo-spherical correction.
@@ -316,8 +316,6 @@ def pydisort(
         raise ValueError("The number of Fourier modes to use in the solution must be positive.")
     if not NFourier <= NLeg:
         raise ValueError("The number of Fourier modes to use in the solution must be less than or equal to the number of phase function Legendre coefficients used.")
-    if NFourier > 64 and not only_flux:
-        warnings.warn("`NFourier` is large and may cause errors, consider decreasing `NFourier` to 64 and it probably should be even less. By default `NFourier` equals `NLeg`.")
     # Not strictly necessary but there will be tremendous inaccuracies if this is violated
     if not NLeg <= NQuad:
         raise ValueError("There should be more streams than the number of phase function Legendre coefficients used.")
@@ -411,9 +409,6 @@ def pydisort(
 
     if np.any(scaled_omega_arr > 1 - 1e-6):
         warnings.warn("Some delta-scaled single-scattering albedos are very close to 1 which may cause numerical instability.")
-    if (np.any(-0.95 > scaled_Leg_coeffs[:, 1:]) or np.any(scaled_Leg_coeffs[:, 1:] > 0.95)):
-        warnings.warn("Some delta-scaled phase function Legendre coefficients have a magnitude that is very close to 1" +
-        " (this excludes the zeroth index coefficient which must be 1) which may cause numerical instability.")
     
     I0_div_4pi = I0 / (4 * pi)
     # --------------------------------------------------------------------------------------------------------------------------

@@ -122,7 +122,7 @@ def _assemble_intensity_and_fluxes(
 
     # Compute all the necessary quantities
     # --------------------------------------------------------------------------------------------------------------------------
-    G_collect, K_collect, B_collect, G_inv_collect_0, asso_leg_table, omega_times_Leg = _solve_for_gen_and_part_sols(
+    G_collect, K_collect, B_collect, G_inv_mu_inv_0, asso_leg_table, omega_times_Leg = _solve_for_gen_and_part_sols(
         NFourier,
         scaled_omega_arr,
         mu_arr_pos,
@@ -143,7 +143,7 @@ def _assemble_intensity_and_fluxes(
             scaled_s_poly_coeffs,
             G_collect[0],
             K_collect[0],
-            G_inv_collect_0 @ np.concatenate([M_inv, -M_inv]),
+            G_inv_mu_inv_0,
         )
     else:
         mathscr_v_coeffs = None

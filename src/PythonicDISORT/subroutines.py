@@ -1,6 +1,5 @@
 import numpy as np
 import scipy as sc
-import warnings
 from math import pi
 from functools import lru_cache
 
@@ -697,17 +696,11 @@ def transform_weights(weights, c, d, a, b):
 def _snap_mu(mu):
     """Checks that the polar angle cosines ``mu`` (array) of the intensity functions of ``pydisort`` with
     ``interpolate_mu=True`` are between -1 and 1 and returns them with those of ``|mu| < 1e-8`` at ``|mu| = 1e-8``,
-    with a warning; ``mu = 0`` goes to the upward hemisphere. Near 0 the ``tau``-derivative also loses accuracy."""
+    ``mu = 0`` goes to the upward hemisphere. Near 0 the ``tau``-derivative also loses accuracy."""
     if not np.all(np.abs(mu) <= 1):
         raise ValueError("mu values must be between -1 and 1.")
     small = np.abs(mu) < 1e-8
-    if np.any(small):
-        warnings.warn(
-            "mu values with |mu| < 1e-8 are evaluated at |mu| = 1e-8 (mu = 0 at 1e-8):"
-            + " the plane-parallel approximation is invalid near horizontal directions."
-        )
-        mu = np.where(small, np.where(mu >= 0, 1e-8, -1e-8), mu)
-    return mu
+    return np.where(small, np.where(mu >= 0, 1e-8, -1e-8), mu)
 
 
 

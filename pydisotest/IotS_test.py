@@ -362,14 +362,13 @@ def test_IotS_input_checks():
         u(1.1, 0, 0)
     with pytest.raises(ValueError):
         u(0.5, tau_arr[-1] * 1.1, 0)
-    # `mu` values with |mu| < 1e-8 are evaluated at |mu| = 1e-8 (`mu = 0` at 1e-8), with a warning
+    # `mu` values with |mu| < 1e-8 are evaluated at |mu| = 1e-8 (`mu = 0` at 1e-8)
     mu_small = np.array([0.0, -0.0, -1e-9, 1e-9, 1e-300, 0.5])
     mu_snapped = np.array([1e-8, 1e-8, -1e-8, 1e-8, 1e-8, 0.5])
     for NT_cor in (False, True):
         u = _pydisort(NT_cor=NT_cor, interpolate_mu=True)[-1]
         for tau_derivative_order in (0, -1, 1):
-            with pytest.warns(UserWarning, match="1e-8"):
-                vals = u(mu_small, tau_eval, phi_eval, tau_derivative_order)
+            vals = u(mu_small, tau_eval, phi_eval, tau_derivative_order)
             assert np.array_equal(vals, u(mu_snapped, tau_eval, phi_eval, tau_derivative_order))
     # `True` was the antiderivative of the boolean flag which `tau_derivative_order` replaced; it must not be read as 1
     with pytest.raises(ValueError):

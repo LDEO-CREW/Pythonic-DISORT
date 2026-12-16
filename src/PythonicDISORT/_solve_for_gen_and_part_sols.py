@@ -95,7 +95,7 @@ def _solve_for_gen_and_part_sols(
     Diagonalizes the coefficient matrix of the system of ordinary differential equations (ODEs) 
     for each Fourier mode and returns the eigenpairs which give the general solution up to unknown coefficients.
     Also solves for the direct-beam particular solution to each system of ODEs and returns its coefficient vector.
-    Returns `G_collect`, `K_collect`, `B_collect` (`None` without a beam source), `G_inv_collect_0`
+    Returns `G_collect`, `K_collect`, `B_collect` (`None` without a beam source), `G_inv_mu_inv_0`
     (`None` without an isotropic source), the associated Legendre table `asso_leg_table` and `omega_times_Leg`
     with the (mode, layer) pairs of the no-scattering shortcut zeroed.
     This function is wrapped by the `_assemble_intensity_and_fluxes` function.
@@ -133,8 +133,8 @@ def _solve_for_gen_and_part_sols(
     | `B_collect`         | `NFourier*NLayers x NQuad` or `None`   | Reshaped to NFourier x NLayers x NQuad
     | `eigenvecs_GpG_arr` | `Nns x NQuad/2 x NQuad/2`              |
     | `eigenvecs_GmG_arr` | `Nns x NQuad/2 x NQuad/2`              |
-    | `inv_mu0_arr`       | `Nns`                                  | Rate at which the direct beam decays in the layer of each pair
-    | `G_inv_collect_0`   | `NLayers x NQuad x NQuad` or `None`    |
+    | `inv_mu0_arr`       | `Nns x 1`                              | Rate at which the direct beam decays in the layer of each pair
+    | `G_inv_mu_inv_0`    | `NLayers x NQuad` or `None`            | G^-1 (1 / mu) of section 3.5.1 in each layer of mode 0
     | `asso_leg_table`    | `NFourier x NLeg x (NQuad/2 or NQuad/2 + 1)` | Entry [m, r, :] has degree l = m + r; the last column is at `-mu0` (if there is a beam)
     | `omega_times_Leg`   | `NLayers x NFourier x NLeg`            | Scattering kernel coefficients; entry [l, m, r] has degree m + r
 
@@ -181,7 +181,7 @@ def _solve_for_gen_and_part_sols(
         else:
             asso_leg_table = _cached_asso_leg_table(N, None, NLeg)[:NFourier]
     if there_is_iso_source:
-        G_inv_collect_0 = np.empty((NLayers, NQuad, NQuad))
+        G_inv_mu_inv_0 = np.empty((NLayers, NQuad))
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Batched over all (Fourier mode, layer) pairs, which are flattened
@@ -195,17 +195,13 @@ def _solve_for_gen_and_part_sols(
     no_shortcut_indices = np.flatnonzero(no_shortcut)
     shortcut_indices = np.flatnonzero(~no_shortcut)
     m_ns, l_ns = np.divmod(no_shortcut_indices, NLayers)
-    # The pairs of mode 0 come first and their flat indices are their layers. Only the isotropic source needs the
-    # inverses of their eigenvector matrices.
-    Nns_0 = np.count_nonzero(m_ns == 0) if there_is_iso_source else 0
-    l_ns_0 = l_ns[:Nns_0]
 
     ### Shortcut pairs: trivial diagonalization (no multiple scattering)
     G_collect[shortcut_indices] = G_trivial
     K_collect[shortcut_indices, :N] = -M_inv
     K_collect[shortcut_indices, N:] = M_inv
     if there_is_iso_source:
-        G_inv_collect_0[shortcut_indices[shortcut_indices < NLayers]] = G_trivial
+        G_inv_mu_inv_0[shortcut_indices[shortcut_indices < NLayers]] = np.concatenate((-M_inv, M_inv))  # `G_trivial` is its own inverse
 
     ### Non-shortcut pairs.
     # alpha + beta and alpha - beta come from the even and the odd rows respectively, refer to the note for developers
@@ -236,28 +232,22 @@ def _solve_for_gen_and_part_sols(
     if no_shortcut_indices.size > 0:
         # Diagonalization of coefficient matrix (refer to section 3.4 of the Comprehensive Documentation)
         # --------------------------------------------------------------------------------------------------------------------------
-        apb_amb = apb @ amb
-        K_squared_arr, eigenvecs_GmG_arr = np.linalg.eig(apb_amb)
+        K_squared_arr, eigenvecs_GmG_arr = np.linalg.eig(apb @ amb)
 
-        # In theory K^2 is real and positive, but `eig` may return complex eigenpairs either as
-        # numerical artifacts or due to the truncated phase function genuinely having complex eigenvalues.
-        # We warn instead of raising an error as `pydisort` may be called an enormous number of times in long runs,
-        # and the real parts have been observed to sometimes still produce reasonable outputs, then proceed with the real parts.
+        # In theory K^2 is real and positive, but it may not be, e.g. for a truncated phase function that is not positive.
+        # so that the outputs are NaN instead of the solver crashing. We warn instead of raising an error as `pydisort`
+        # may be called an enormous number of times in long runs.
         # Note that Python prints each distinct warning only once per process by default.
-        # In NumPy >= 2.5 `eig` always returns complex arrays, thus we test the imaginary parts, not the dtype.
+        # In NumPy >= 2.5 `eig` always returns complex arrays, thus `np.iscomplexobj(K_squared_arr)` 
+        # is ALWAYS true, in which case the imaginary part distinguishes.
         if np.iscomplexobj(K_squared_arr):
-            if np.any(K_squared_arr.imag != 0):
-                warnings.warn(
-                    "Some eigenvalues of the coefficient matrices are incorrectly complex and their"
-                    + " imaginary parts will be discarded. The results MAY still be reasonable"
-                    + " but should be checked."
-                )
-            K_squared_arr = np.real(K_squared_arr)
-            eigenvecs_GmG_arr = np.real(eigenvecs_GmG_arr)
-        if np.any(K_squared_arr <= 0):
+            is_complex = K_squared_arr.imag != 0
+            K_squared_arr = np.where(is_complex, np.nan, K_squared_arr.real)
+            eigenvecs_GmG_arr = np.where(is_complex[:, None, :], np.nan, eigenvecs_GmG_arr.real)
+        if not np.all(K_squared_arr > 0):  # This branch will trigger if `K_squared_arr` contains `NaN`
             warnings.warn(
-                "Some squared eigenvalues of the coefficient matrices are non-positive."
-                + " Their square roots, and consequently some outputs, will be NaN."
+                "Some squared eigenvalues of the coefficient matrices are complex or non-positive;"
+                + " some outputs will be NaN."
             )
 
         # Eigenvalues arranged negative then positive
@@ -277,45 +267,30 @@ def _solve_for_gen_and_part_sols(
         
         K_collect[no_shortcut_indices, :] = K_arr
         if there_is_iso_source:
-            G_inv_collect_0[l_ns_0] = np.linalg.inv(G_collect[l_ns_0])
+            # One smaller-dim solve instead of the inverse of G
+            # The pairs of mode 0 come first and their flat indices are their layers; refer to the note for developers
+            # at the end of section 3.5.1
+            Nns_0 = np.count_nonzero(m_ns == 0)
+            G_inv_mu_inv_0[l_ns[:Nns_0], :N] = np.linalg.solve(eigenvecs_GmG_arr[:Nns_0], M_inv[None, :, None])[:, :, 0] / 2
+            G_inv_mu_inv_0[l_ns[:Nns_0], N:] = -G_inv_mu_inv_0[l_ns[:Nns_0], :N]
 
         # --------------------------------------------------------------------------------------------------------------------------
         
         if there_is_beam_source:
-            
-            # The direct beam decays at the rate 1/mu0 in the layer of each (mode, layer) pair
-            inv_mu0_arr = 1 / scaled_mu0_arr[l_ns]
-            resonant = np.any(np.abs(K_arr + inv_mu0_arr[:, None]) < 1e-8, axis=1)
-
-            # Warn if -1/mu0 is close to an eigenvalue (see section 3.5.1 of the Comprehensive Documentation)
-            if np.any(resonant & ~np.any(np.abs(M_inv[None, :] - inv_mu0_arr[:, None]) < 1e-8, axis=1)):
-                warnings.warn(
-                    "`-1/mu0` is close to an eigenvalue so the results may be inaccurate."
-                    + " Consider slightly perturbing `mu0`."
-                )
-
             # Solve for particular solution w.r.t. direct beam source (refer to section 3.5.1 of the Comprehensive Documentation)
             # --------------------------------------------------------------------------------------------------------------------------
-            # The reduction of order of section 3.5.1, with q = B_neg - B_pos and p = B_pos + B_neg.
-            LHS_arr = -apb_amb
-            LHS_arr.reshape(-1, N * N)[:, ::N + 1] += inv_mu0_arr[:, None] ** 2
-            RHS_arr = (inv_mu0_arr[:, None] * X_diff - (apb @ X_sum[:, :, None])[:, :, 0])[:, :, None]
-            # If -1/mu0 equals an eigenvalue to rounding, e.g. when `mu0` is a quadrature node which a
-            # high Fourier mode barely scatters into or out of, the matrix is singular to working precision and
-            # `solve` returns a huge, inaccurate `B`. The (mode, layer) pairs which trip the test of the warning above
-            # are therefore solved by a pseudoinverse instead, which drops the directions that are singular to rounding.
-            # Each row is first scaled to unit size so that the cutoff of the pseudoinverse is relative to that row.
-            if np.any(resonant):
-                q = np.empty((no_shortcut_indices.size, N))
-                row_scale = 1 / (M_inv[None, :, None] ** 2 + inv_mu0_arr[resonant, None, None] ** 2)
-                q[resonant] = (
-                    np.linalg.pinv(row_scale * LHS_arr[resonant], 1e-13) @ (row_scale * RHS_arr[resonant])
-                ).squeeze(-1)
-                if not np.all(resonant):
-                    q[~resonant] = np.linalg.solve(LHS_arr[~resonant], RHS_arr[~resonant]).squeeze(-1)
-            else:
-                q = np.linalg.solve(LHS_arr, RHS_arr).squeeze(-1)
-            p = (X_sum - (amb @ q[:, :, None])[:, :, 0]) / inv_mu0_arr[:, None]
+            # Beam resonance: move each eigenvalue within 1e-6 of 1/mu0 to exactly 1e-6 from it, then solve for B in the eigenbasis
+            inv_mu0_arr = 1 / scaled_mu0_arr[l_ns, None]                                               # (Nns, 1)
+            K_minus_inv_mu0 = K_arr_pos - inv_mu0_arr
+            K_arr_pos = np.where(np.abs(K_minus_inv_mu0) < 1e-6, inv_mu0_arr + np.copysign(1e-6, K_minus_inv_mu0), K_arr_pos)
+            K_collect[no_shortcut_indices, :N] = -K_arr_pos
+            K_collect[no_shortcut_indices, N:] = K_arr_pos
+            # G^-1 X from the N x N matrices `eigenvecs_GpG` and `eigenvecs_GmG` of section 3.4, then G times it in blocks
+            s = np.linalg.solve(eigenvecs_GpG_arr, X_sum[:, :, None])[:, :, 0]
+            d = np.linalg.solve(eigenvecs_GmG_arr, X_diff[:, :, None])[:, :, 0]
+            denom = (inv_mu0_arr - K_arr_pos) * (inv_mu0_arr + K_arr_pos)
+            p = (eigenvecs_GpG_arr @ ((inv_mu0_arr * s - K_arr_pos * d) / denom)[:, :, None])[:, :, 0]  # B_pos + B_neg
+            q = (eigenvecs_GmG_arr @ ((inv_mu0_arr * d - K_arr_pos * s) / denom)[:, :, None])[:, :, 0]  # B_neg - B_pos
             B_collect[no_shortcut_indices, :N] = (p - q) / 2
             B_collect[no_shortcut_indices, N:] = (p + q) / 2
 
@@ -325,7 +300,7 @@ def _solve_for_gen_and_part_sols(
         G_collect.reshape((NFourier, NLayers, NQuad, NQuad)),
         K_collect.reshape((NFourier, NLayers, NQuad)),
         B_collect.reshape((NFourier, NLayers, NQuad)) if there_is_beam_source else None,
-        G_inv_collect_0 if there_is_iso_source else None,
+        G_inv_mu_inv_0 if there_is_iso_source else None,
         asso_leg_table,
         omega_times_Leg * no_shortcut.reshape((NFourier, NLayers)).T[:, :, None],
     )
