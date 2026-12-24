@@ -147,7 +147,7 @@ def pydisort(
           e.g. a large batch of columns at a fixed solar angle.
 
         The cache lives for the lifetime of the process and is bounded (least-recently-used); a run
-        with a single discretization keeps a single entry.
+        with a single discretization keeps a single entry, or one per distinct ``mu0`` with ``"mu0"``.
 
     Returns
     -------
@@ -178,7 +178,7 @@ def pydisort(
         (for actinic flux ``subroutines.generate_diff_act_flux_funcs`` will automatically perform the reclassification).
         Pass ``tau_derivative_order = 1`` or ``-1`` (defaults to ``0``)
         to switch to the derivative or an antiderivative of this function with respect to ``tau``.
-        Carries ``tau_arr`` as an attribute.
+        Carries ``tau_arr`` and ``mu_arr`` as attributes.
     u(tau, phi) or u(mu, tau, phi) : function, optional
         Not returned if ``only_flux=True``.
         Intensity function with arguments ``(tau, phi)`` each of type array or float
@@ -190,7 +190,7 @@ def pydisort(
         Pass ``return_Fourier_error = True`` (defaults to ``False``) to also return the
         Cauchy / Fourier convergence evaluation (type: float) for the last Fourier term,
         over the points at which the intensity is evaluated, i.e. to return the tuple ``(intensity, error)``.
-        Carries ``tau_arr`` as an attribute.
+        Carries ``tau_arr`` and ``mu_arr`` as attributes.
     """
 
     """
@@ -275,7 +275,6 @@ def pydisort(
     N = NQuad // 2
     there_is_beam_source = I0 > 0
     there_is_iso_source = Nscoeffs > 0
-    is_atmos_multilayered = NLayers > 1
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Input checks (refer to section 1 of the Comprehensive Documentation)
@@ -366,7 +365,7 @@ def pydisort(
     # --------------------------------------------------------------------------------------------------------------------------
     Leg_coeffs = Leg_coeffs_all[:, :NLeg]
     # The BDRF Fourier modes in the solution; those beyond only singly reflect the direct beam (refer to sections 1.6.1
-    # and 3.2.1 of the Comprehensive Documentation).
+    # and 3.1.1 of the Comprehensive Documentation).
     NBDRF = NFourier if BDRF_is_function else len(BDRF)
     # --------------------------------------------------------------------------------------------------------------------------
 
@@ -378,7 +377,7 @@ def pydisort(
     M_inv = 1 / mu_arr_pos
 
     # Delta-M scaling; there is no scaling if f = 0
-    # Refer to sections 1.3 and 3.3 of the Comprehensive Documentation
+    # Refer to sections 1.3 and 3.2 of the Comprehensive Documentation
     # --------------------------------------------------------------------------------------------------------------------------
     if np.any(f_arr > 0):
 
@@ -469,7 +468,6 @@ def pydisort(
         M_inv, W,
         N, NQuad, NLeg, Nscoeffs,
         NFourier, NLayers, NBDRF,
-        is_atmos_multilayered,
         weighted_scaled_Leg_coeffs,
         BDRF, Nphi_BDRF,
         mu0, I0, I0_div_4pi, phi0,

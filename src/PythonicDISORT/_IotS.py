@@ -1,11 +1,11 @@
 from PythonicDISORT.subroutines import (
+    _asso_leg_table_by_offset,
     _poly_tau_derivative,
     _Fourier_error,
     _snap_mu,
     compute_BC_Fourier_modes,
     compute_BDRF_Fourier_modes,
 )
-from PythonicDISORT._solve_for_gen_and_part_sols import _asso_leg_table_by_offset
 
 import numpy as np
 import scipy as sc

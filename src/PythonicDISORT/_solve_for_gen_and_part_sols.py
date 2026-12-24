@@ -1,80 +1,7 @@
 import numpy as np
 import warnings
-from functools import lru_cache
 
-from PythonicDISORT.subroutines import Gauss_Legendre_quad
-
-
-@lru_cache(maxsize=32)
-def _asso_leg_recurrence_coeffs(NFourier, NLeg):
-    """Coefficients of the three-term recurrence of `_asso_leg_table_by_offset`,
-    each of shape (NLeg, NFourier, 1), and its diagonal seed and first-step factors, each of shape (NFourier, 1).
-    """
-    ms_all = np.arange(NFourier)
-    ells = ms_all[None, :] + np.arange(NLeg)[:, None]                                # Degree l = m + r; (NLeg, NFourier)
-    with np.errstate(invalid="ignore", divide="ignore"):                             # Unused rows r < 2
-        c1 = (2 * ells - 1) / np.sqrt((ells - ms_all) * (ells + ms_all))
-        c2 = np.sqrt((ells - 1 - ms_all) * (ells - 1 + ms_all) / ((ells - ms_all) * (ells + ms_all)))
-    # The rows r < 2 are seeds, and the degrees l >= NLeg are not part of the table and are left as zeros
-    c1[:2] = c2[:2] = 0
-    c1[ells >= NLeg] = 0
-    c2[ells >= NLeg] = 0
-    # Factors of the diagonal seeds, for all orders at once via a cumulative product over `m`
-    diag_factors = np.cumprod(
-        np.concatenate([[1.0], -np.sqrt((2 * ms_all[1:] - 1) / (2 * ms_all[1:]))])
-    )
-    # Factors of the first step of the recurrence
-    first_step = np.sqrt(2 * ms_all + 1) * (ms_all + 1 < NLeg)
-    outputs = (c1[:, :, None], c2[:, :, None], diag_factors[:, None], first_step[:, None])
-    for array in outputs:
-        array.setflags(write=False)
-    return outputs
-
-
-def _asso_leg_table_by_offset(x, NFourier, NLeg):
-    """Table of the normalized associated Legendre functions of section 3.3.2, with the Condon-Shortley phase
-    like `scipy.special.lpmv`, for all orders m < NFourier and degrees l < NLeg, built in a single pass by their
-    recurrences.
-
-    Returns
-    -------
-    3darray of shape (NFourier, NLeg, x.size) whose entry [m, r, :] is the function of degree l = m + r
-    (zero if m + r >= NLeg), so that `table[m, :NLeg - m, :]` holds all the degrees of order m.
-    The functions of even r are even in `x` and those of odd r are odd.
-    """
-    c1, c2, diag_factors, first_step = _asso_leg_recurrence_coeffs(NFourier, NLeg)
-    # Built with the offset r as the zeroth axis so that every step of the recurrence is contiguous,
-    # which is faster than building with the order first even with the transposed copy at the end
-    table = np.empty((NLeg, NFourier, x.size))
-    table[0] = diag_factors * np.sqrt(1 - x**2)[None, :] ** np.arange(NFourier)[:, None]
-    if NLeg > 1:
-        table[1] = first_step * x[None, :] * table[0]
-
-    # March up in degree, vectorized over all orders simultaneously
-    c1_x = c1 * x                                                                    # (NLeg, NFourier, Nx)
-    for r in range(2, NLeg):
-        table[r] = c1_x[r] * table[r - 1] - c2[r] * table[r - 2]
-    return np.ascontiguousarray(table.transpose(1, 0, 2))
-
-
-# In-process cache for the normalized associated Legendre tables (see the `cache_asso_leg`
-# argument of `pydisort`). The tables at the quadrature nodes are fully determined by `N` so they can
-# be reused across the `pydisort` calls of a batch run with a fixed discretization.
-# The cached arrays are returned read-only. `maxsize` bounds the memory
-# footprint; realistic batch runs use a single discretization (one live entry).
-
-@lru_cache(maxsize=32)
-def _cached_asso_leg_table(N, mu0, NLeg):
-    """`_asso_leg_table_by_offset` at the positive quadrature nodes `mu_arr_pos`, which depend only on `N`, and,
-    unless `mu0` is None, at the direct-beam `-mu0`, built at the maximal order `NFourier = NLeg` and hence shared
-    across all `NFourier <= NLeg` (callers slice `[:NFourier]`). Keyed on `(N, mu0, NLeg)`; with `mu0` it is only
-    worthwhile when `mu0` is (near-)constant across many calls, since a distinct `mu0` misses the cache and
-    rebuilds the whole table.
-    """
-    mu_arr_pos, _ = Gauss_Legendre_quad(N)
-    table = _asso_leg_table_by_offset(mu_arr_pos if mu0 is None else np.append(mu_arr_pos, -mu0), NLeg, NLeg)
-    table.setflags(write=False)
-    return table
+from PythonicDISORT.subroutines import _asso_leg_table_by_offset, _cached_asso_leg_table
 
 
 def _solve_for_gen_and_part_sols(
@@ -250,9 +177,7 @@ def _solve_for_gen_and_part_sols(
                 + " some outputs will be NaN."
             )
 
-        # Eigenvalues arranged negative then positive
         K_arr_pos = np.sqrt(K_squared_arr)
-        K_arr = np.concatenate((-K_arr_pos, K_arr_pos), axis=1)
         
         # Build eigenvector matrix from four blocks
         eigenvecs_GmG_arr /= 2
@@ -265,7 +190,6 @@ def _solve_for_gen_and_part_sols(
         G_collect[no_shortcut_indices, :N, N:] = GpG_m_GmG_div_2
         G_collect[no_shortcut_indices, N:, :N] = GpG_m_GmG_div_2
         
-        K_collect[no_shortcut_indices, :] = K_arr
         if there_is_iso_source:
             # One smaller-dim solve instead of the inverse of G
             # The pairs of mode 0 come first and their flat indices are their layers; refer to the note for developers
@@ -283,8 +207,6 @@ def _solve_for_gen_and_part_sols(
             inv_mu0_arr = 1 / scaled_mu0_arr[l_ns, None]                                               # (Nns, 1)
             K_minus_inv_mu0 = K_arr_pos - inv_mu0_arr
             K_arr_pos = np.where(np.abs(K_minus_inv_mu0) < 1e-6, inv_mu0_arr + np.copysign(1e-6, K_minus_inv_mu0), K_arr_pos)
-            K_collect[no_shortcut_indices, :N] = -K_arr_pos
-            K_collect[no_shortcut_indices, N:] = K_arr_pos
             # G^-1 X from the N x N matrices `eigenvecs_GpG` and `eigenvecs_GmG` of section 3.4, then G times it in blocks
             s = np.linalg.solve(eigenvecs_GpG_arr, X_sum[:, :, None])[:, :, 0]
             d = np.linalg.solve(eigenvecs_GmG_arr, X_diff[:, :, None])[:, :, 0]
@@ -295,6 +217,10 @@ def _solve_for_gen_and_part_sols(
             B_collect[no_shortcut_indices, N:] = (p + q) / 2
 
             # --------------------------------------------------------------------------------------------------------------------------
+
+        # Eigenvalues arranged negative then positive
+        K_collect[no_shortcut_indices, :N] = -K_arr_pos
+        K_collect[no_shortcut_indices, N:] = K_arr_pos
 
     return (
         G_collect.reshape((NFourier, NLayers, NQuad, NQuad)),

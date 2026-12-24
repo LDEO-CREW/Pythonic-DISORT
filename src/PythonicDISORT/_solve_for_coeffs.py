@@ -15,7 +15,6 @@ def _solve_for_coeffs(
     mu_arr_pos_times_W,                       # Upper hemisphere quadrature nodes (cosine polar angles) multiplied by weights
     N, NQuad, Nscoeffs,                       # Number of 1) upper 2) both hemispheres quadrature nodes; 3) isotropic source coefficients
     NLayers, NBDRF,                           # Number of 1) layers; 2) BDRF Fourier modes
-    is_atmos_multilayered,                    # Is the atmosphere multilayered?
     BDRF_at_nodes,                            # BDRF Fourier modes at the quadrature nodes
     BDRF_at_mu0,                              # BDRF Fourier modes at the upward quadrature nodes and `mu0`
     reflected_beam,                           # The direct beam which the BDRF reflects, without the BDRF
@@ -49,7 +48,6 @@ def _solve_for_coeffs(
     | `Nscoeffs`                     | scalar                                       |
     | `NLayers`                      | scalar                                       |
     | `NBDRF`                        | scalar                                       |
-    | `is_atmos_multilayered`        | boolean                                      |
     | `BDRF_at_nodes`                | `min(NFourier, NBDRF) x NQuad/2 x NQuad/2`   |
     | `BDRF_at_mu0`                  | `NBDRF x NQuad/2 x 1` or `None`              |
     | `reflected_beam`               | scalar or `None`                             |
@@ -167,7 +165,7 @@ def _solve_for_coeffs(
             # Top boundary
             RHS[:N] -= mathscr_v_top[0, N:]
 
-            if is_atmos_multilayered:
+            if NLayers > 1:
                 RHS[N:-N] += (mathscr_v_top[1:, :] - mathscr_v_bottom[:-1, :]).ravel()
 
             # Bottom boundary
@@ -182,7 +180,7 @@ def _solve_for_coeffs(
             # Top boundary
             RHS[:N] -= B_collect_m[0, N:]
 
-            if is_atmos_multilayered:
+            if NLayers > 1:
                 RHS[N:-N] += (
                     (B_collect_m[1:, :] - B_collect_m[:-1, :]) * beam_arr_with_0[1:-1, None]
                 ).ravel()

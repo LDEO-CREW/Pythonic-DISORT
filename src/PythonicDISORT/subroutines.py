@@ -744,6 +744,78 @@ def _Fourier_weights(Nphi, NFourier):
 
 
 
+@lru_cache(maxsize=32)
+def _asso_leg_recurrence_coeffs(NFourier, NLeg):
+    """Coefficients of the three-term recurrence of ``_asso_leg_table_by_offset``,
+    each of shape (NLeg, NFourier, 1), and its diagonal seed and first-step factors, each of shape (NFourier, 1).
+    """
+    ms_all = np.arange(NFourier)
+    ells = ms_all[None, :] + np.arange(NLeg)[:, None]                                # Degree l = m + r; (NLeg, NFourier)
+    with np.errstate(invalid="ignore", divide="ignore"):                             # Unused rows r < 2
+        c1 = (2 * ells - 1) / np.sqrt((ells - ms_all) * (ells + ms_all))
+        c2 = np.sqrt((ells - 1 - ms_all) * (ells - 1 + ms_all) / ((ells - ms_all) * (ells + ms_all)))
+    # The rows r < 2 are seeds, and the degrees l >= NLeg are not part of the table and are left as zeros
+    c1[:2] = c2[:2] = 0
+    c1[ells >= NLeg] = 0
+    c2[ells >= NLeg] = 0
+    # Factors of the diagonal seeds, for all orders at once via a cumulative product over `m`
+    diag_factors = np.cumprod(
+        np.concatenate([[1.0], -np.sqrt((2 * ms_all[1:] - 1) / (2 * ms_all[1:]))])
+    )
+    # Factors of the first step of the recurrence
+    first_step = np.sqrt(2 * ms_all + 1) * (ms_all + 1 < NLeg)
+    outputs = (c1[:, :, None], c2[:, :, None], diag_factors[:, None], first_step[:, None])
+    for array in outputs:
+        array.setflags(write=False)
+    return outputs
+
+
+
+def _asso_leg_table_by_offset(x, NFourier, NLeg):
+    """Table of the normalized associated Legendre functions of section 3.3.2, with the Condon-Shortley phase
+    like ``scipy.special.lpmv``, for all orders m < NFourier and degrees l < NLeg, built in a single pass by their
+    recurrences.
+
+    Returns
+    -------
+    3darray of shape (NFourier, NLeg, x.size) whose entry [m, r, :] is the function of degree l = m + r
+    (zero if m + r >= NLeg), so that ``table[m, :NLeg - m, :]`` holds all the degrees of order m.
+    The functions of even r are even in ``x`` and those of odd r are odd.
+    """
+    c1, c2, diag_factors, first_step = _asso_leg_recurrence_coeffs(NFourier, NLeg)
+    # Built with the offset r as the zeroth axis so that every step of the recurrence is contiguous,
+    # which is faster than building with the order first even with the transposed copy at the end
+    table = np.empty((NLeg, NFourier, x.size))
+    table[0] = diag_factors * np.sqrt(1 - x**2)[None, :] ** np.arange(NFourier)[:, None]
+    if NLeg > 1:
+        table[1] = first_step * x[None, :] * table[0]
+
+    # March up in degree, vectorized over all orders simultaneously
+    c1_x = c1 * x                                                                    # (NLeg, NFourier, Nx)
+    for r in range(2, NLeg):
+        table[r] = c1_x[r] * table[r - 1] - c2[r] * table[r - 2]
+    return np.ascontiguousarray(table.transpose(1, 0, 2))
+
+
+
+@lru_cache(maxsize=32)
+def _cached_asso_leg_table(N, mu0, NLeg):
+    """In-process cache of ``_asso_leg_table_by_offset`` (see the ``cache_asso_leg`` argument of ``pydisort``) at the
+    positive quadrature nodes ``mu_arr_pos``, which depend only on ``N``, and, unless ``mu0`` is None, at the
+    direct-beam ``-mu0``. The tables are built at the maximal order ``NFourier = NLeg`` and hence shared across all
+    ``NFourier <= NLeg`` (callers slice ``[:NFourier]``). They are keyed on ``(N, mu0, NLeg)`` so that the ``pydisort``
+    calls of a batch run with a fixed discretization can reuse them; with ``mu0`` this is only worthwhile when ``mu0``
+    takes few distinct values (at most ``maxsize``) across many calls, since each new ``mu0`` requires building a whole
+    table. The cached tables are returned read-only. ``maxsize`` bounds the memory footprint; realistic batch runs use
+    a single discretization, i.e. one entry, or one per distinct ``mu0``.
+    """
+    mu_arr_pos, _ = Gauss_Legendre_quad(N)
+    table = _asso_leg_table_by_offset(mu_arr_pos if mu0 is None else np.append(mu_arr_pos, -mu0), NLeg, NLeg)
+    table.setflags(write=False)
+    return table
+
+
+
 def _mathscr_v_coeffs(Nscoeffs, s_poly_coeffs, G, K, G_inv_mu_inv):
     """Polynomial coefficients of the particular solution for isotropic internal sources,
     arranged from lowest order term to highest. Refer to section 3.5.1 of the Comprehensive Documentation.
@@ -775,8 +847,8 @@ def _mathscr_v_coeffs(Nscoeffs, s_poly_coeffs, G, K, G_inv_mu_inv):
     else:  # General case, Nscoeffs >= 3 (also works for Nscoeffs = 1 or 2; the unrolled cases are for speed)
         p = np.arange(Nscoeffs)[:, None]
         q = np.arange(Nscoeffs)[None, :]
-        factorials = sc.special.factorial(np.arange(2 * Nscoeffs))
-        source_derivs = np.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * (factorials[p + q] / factorials[q])
+        # `poch(q + 1, p)` is (p + q)! / q!
+        source_derivs = np.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * sc.special.poch(q + 1, p)
 
         K_inv_powers = (1 / K)[:, :, None] ** (np.arange(Nscoeffs) + 1)                 # (NLayers, NQuad, p)
         return G @ (G_inv_mu_inv[:, :, None] * (K_inv_powers @ source_derivs))
@@ -800,9 +872,7 @@ def _poly_tau_derivative(Ncoeffs, coeffs, tau, order):
     """
     p = np.arange(Ncoeffs)  # Unrolling the Ncoeffs=1 and 2 cases will result in verboseness for minimal speed gain
     # The derivative of tau^p is p! / (p - order)! * tau^(p - order), which is zero if order > p
-    monomials = (
-        sc.special.gamma(p + 1) * sc.special.rgamma(p + 1 - order) * tau[:, None] ** np.maximum(p - order, 0)
-    )
+    monomials = sc.special.poch(p + 1 - order, order) * tau[:, None] ** np.maximum(p - order, 0)
     return (coeffs @ monomials[:, :, None])[:, :, 0]    
     
     

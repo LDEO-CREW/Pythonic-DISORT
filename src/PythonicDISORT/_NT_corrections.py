@@ -1,5 +1,4 @@
 from PythonicDISORT import subroutines
-from PythonicDISORT._solve_for_gen_and_part_sols import _asso_leg_table_by_offset
 
 import numpy as np
 import scipy as sc
@@ -111,7 +110,7 @@ def _NT_corrections(
     degrees = np.minimum(modes[:, None] + np.arange(NLeg)[None, :], NLeg - 1)       # (Nmodes, NLeg)
     TMS_mode_coeffs = (
         (2 - (modes == 0))[:, None, None]
-        * _asso_leg_table_by_offset(np.array([-mu0]), NLeg, NLeg)[NFourier - 1 :, None, :, 0]
+        * subroutines._asso_leg_table_by_offset(np.array([-mu0]), NLeg, NLeg)[NFourier - 1 :, None, :, 0]
         * (scaled_omega_arr * I0_div_4pi)[None, :, None]
         * weighted_scaled_Leg_coeffs[:, degrees].transpose(1, 0, 2)
     )                                                                               # (Nmodes, NLayers, NLeg)
@@ -181,7 +180,7 @@ def _NT_corrections(
         mathscr_B_series = np.moveaxis(np.reshape(TMS_Leg_coeffs @ P, (NLayers, Nmu, Nphi)), 0, 1)
         # TMS beyond NFourier
         if TMS_modes is None and (NFourier < NLeg or return_Fourier_error):
-            TMS_modes = TMS_mode_coeffs @ _asso_leg_table_by_offset(
+            TMS_modes = TMS_mode_coeffs @ subroutines._asso_leg_table_by_offset(
                 np.concatenate([mu_pos, -abs_mu_neg]), NLeg, NLeg
             )[NFourier - 1 :]                                                       # (Nmodes, NLayers, Nmu)
         if NFourier < NLeg:
@@ -280,7 +279,7 @@ def _NT_corrections(
         TMS_statics_quad_neg = _TMS_downward_statics(M_inv, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0)
         # The Fourier modes of the delta-M single scattering if `u_star` had some modes truncated;
         # they are only needed for the Fourier error and are only computed if it is requested
-        TMS_modes_quad = TMS_mode_coeffs @ _asso_leg_table_by_offset(
+        TMS_modes_quad = TMS_mode_coeffs @ subroutines._asso_leg_table_by_offset(
             np.concatenate([mu_arr_pos, -mu_arr_pos]), NLeg, NLeg
         )[NFourier - 1 :] if NFourier < NLeg else None                         # (Nmodes, NLayers, NQuad)
 
@@ -305,9 +304,10 @@ def _NT_corrections(
             else:
                 return np.squeeze(u)
 
-    # `u_corrected` wraps `u_star`, so it needs its own copy of the attribute
+    # `u_corrected` wraps `u_star`, so it needs its own copy of the attributes
     # that `_assemble_intensity_and_fluxes` attaches to `u_star`
     u_corrected.tau_arr = tau_arr
+    u_corrected.mu_arr = u_star.mu_arr
     u_corrected.__doc__ = u_star.__doc__
 
     return u_corrected

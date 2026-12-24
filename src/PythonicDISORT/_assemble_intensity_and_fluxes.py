@@ -21,7 +21,6 @@ def _assemble_intensity_and_fluxes(
     M_inv, W,                           # 1) 1 / `mu_arr_pos`; 2) quadrature weights for each hemisphere
     N, NQuad, NLeg, Nscoeffs,           # Number of 1) upper 2) both hemispheres quadrature nodes; 3) phase function 4) isotropic source coefficients
     NFourier, NLayers, NBDRF,           # Number of 1) intensity Fourier modes; 2) layers; 3) BDRF Fourier modes
-    is_atmos_multilayered,              # Is the atmosphere multilayered?
     weighted_scaled_Leg_coeffs,         # Weighted and delta-scaled Legendre coefficients
     BDRF,                               # BDRF Fourier modes (list) or BDRF (function)
     Nphi_BDRF,                          # Number of quadrature nodes for the Fourier modes of a BDRF function
@@ -74,7 +73,6 @@ def _assemble_intensity_and_fluxes(
     | `NFourier`                     | scalar                                       |
     | `NLayers`                      | scalar                                       |
     | `NBDRF`                        | scalar                                       |
-    | `is_atmos_multilayered`        | boolean                                      |
     | `weighted_scaled_Leg_coeffs`   | `NLayers x NLeg`                             |
     | `BDRF`                         | `NBDRF` or function                          |
     | `Nphi_BDRF`                    | scalar                                       |
@@ -172,7 +170,6 @@ def _assemble_intensity_and_fluxes(
         mu_arr_pos_times_W,
         N, NQuad, Nscoeffs,
         NLayers, NBDRF,
-        is_atmos_multilayered,
         BDRF_at_nodes, BDRF_at_mu0,
         reflected_beam,
         there_is_beam_source,
@@ -192,7 +189,7 @@ def _assemble_intensity_and_fluxes(
     # --------------------------------------------------------------------------------------------------------------------------
 
     # The intensity which enters the atmosphere beyond the `NFourier` resolved modes: that of a BC which is a
-    # function, and the direct beam singly reflected by the BDRF (refer to sections 1.6 and 3.2.1 of the
+    # function, and the direct beam singly reflected by the BDRF (refer to sections 1.6 and 3.1.1 of the
     # Comprehensive Documentation).
     # --------------------------------------------------------------------------------------------------------------------------
     reflects_beam_beyond = there_is_beam_source and (callable(BDRF) or NBDRF > NFourier)
@@ -414,6 +411,7 @@ def _assemble_intensity_and_fluxes(
 
     # Attach other useful attributes
     flux_up.tau_arr = flux_down.tau_arr = u0.tau_arr = u.tau_arr = tau_arr
+    u0.mu_arr = u.mu_arr = np.concatenate([mu_arr_pos, -mu_arr_pos])
 
     if only_flux:
         return flux_up, flux_down, u0
