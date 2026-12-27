@@ -80,11 +80,14 @@ def pydisort(
         ``subroutines.generate_s_poly_coeffs``. They are multiplied by ``1 - omega_arr`` (Kirchhoff's law).
         Each row pertains to an atmospheric layer (from top to bottom).
         Arrange coefficients from lowest order term to highest.
+        High-order (above linear) polynomials may cause numerical instability, especially in optically thin layers
+        with single-scattering albedos close to 1.
     b_pos : optional, float or function
         Dirichlet condition at the bottom boundary for the upward direction;
         with a BDRF, the surface reflection is added to it.
         A float is isotropic. A function has arguments ``mu, phi`` (``mu > 0``) of type array which broadcast together,
         must be even in ``phi`` about ``phi0``, and returns an array that broadcasts to their broadcast shape.
+        It is only called with ``phi`` in [0, 2pi].
     b_neg : optional, float or function
         Dirichlet condition at the top boundary for the downward direction ``-mu``, otherwise same as ``b_pos``.
     Nphi_bpos : optional, int
@@ -105,13 +108,16 @@ def pydisort(
         then the IMS correction will be excluded.
     BDRF : optional, list or function
         A list of the Fourier modes of the Bi-Directional Reflectance Function (BDRF),
-        or the function itself.
-        ``mu > 0`` and ``mu_p < 0`` are the cosines of the polar angles of the reflected and incident directions.
-        Each Fourier mode is a float, or a function with arguments ``mu, -mu_p`` of type array
-        which output has the same dimensions as the outer product of the two arrays.
-        The function has arguments ``mu, -mu_p, phi_p - phi`` of type array which broadcast together,
-        must be even in ``phi_p - phi``, and returns an array that broadcasts to their broadcast shape.
-        A Lambertian surface has only the zeroth mode, its albedo.
+        or the function itself. Below, ``mu > 0`` and ``mu_p < 0`` are the cosines of the polar angles
+        of the reflected and incident directions.
+
+        - List: each Fourier mode is a float, or a function with arguments ``mu, -mu_p`` of type array
+          which output has the same dimensions as the outer product of the two arrays.
+          A Lambertian surface has only the zeroth mode, its albedo.
+        - Function: it has arguments ``mu, -mu_p, phi_p - phi`` of type array which broadcast together,
+          must be even in ``phi_p - phi``, and returns an array that broadcasts to their broadcast shape.
+          It is only called with ``phi_p - phi`` in [0, pi].
+
         The BDRF is not checked to be physical, i.e. non-negative with directional albedos between 0 and 1.
     Nphi_BDRF : optional, int
         Number of Gauss-Legendre nodes in ``phi_p - phi`` between 0 and pi with which to compute
@@ -127,8 +133,11 @@ def pydisort(
         If ``True``, only the zeroth Fourier mode is solved for (``NFourier`` is set to 1)
         and ``u`` is not returned.
     NFourier : optional, int
-        Number of Fourier modes to use to construct the intensity function. Defaults to ``NLeg``.
+        Number of Fourier modes to use to construct the intensity function. Defaults to ``NQuad``.
         Ignored (set to 1) if ``only_flux=True``.
+        Fourier modes which need not be solved are automatically skipped, e.g. all but the zeroth if the intensity 
+        does not depend on ``phi``. Users should set ``NFourier=1`` if ``u`` will only be evaluated 
+        at ``mu = 1`` or ``-1`` (``interpolate_mu=True``) -- it is exact.
     NLeg : optional, int
         Number of phase function Legendre coefficients
         to use in the pre-correction solver. Defaults to ``NQuad``.
@@ -152,45 +161,32 @@ def pydisort(
     Returns
     -------
     mu_arr : array
-        All ``mu`` (cosine of polar angle) quadrature nodes.
-    Fp(tau) : function
-        (Energetic) Flux function with argument ``tau`` (type: array or float) for positive (upward) ``mu`` values.
-        Returns the diffuse flux magnitudes (same type and size as ``tau``).
-        Pass ``tau_derivative_order = 1`` or ``-1`` (defaults to ``0``)
-        to switch to the derivative or an antiderivative of this function with respect to ``tau``.
-        For example, ``Fp(tau_arr, -1) - Fp(np.insert(np.nextafter(tau_arr[:-1], np.inf), 0, 0), -1)``
-        will produce an array of the tau-integral over each layer.
-        Carries ``tau_arr`` as an attribute.
-    Fm(tau) : function
-        (Energetic) Flux function with argument ``tau`` (type: array or float) for negative (downward) ``mu`` values.
-        Returns a tuple of the diffuse and direct flux magnitudes respectively where each entry is of the
-        same type and size as ``tau``.
-        Pass ``tau_derivative_order = 1`` or ``-1`` (defaults to ``0``)
-        to switch to the derivative or an antiderivative of this function with respect to ``tau``.
-        Carries ``tau_arr`` as an attribute.
+        All ``mu`` (cosine of polar angle) quadrature nodes, the upward (positive) half first.
+    flux_up(tau) : function
+        Upward diffuse (energetic) flux.
+    flux_down(tau) : function
+        Tuple of the downward diffuse and direct (energetic) fluxes, both as magnitudes.
     u0(tau) or u0(mu, tau) : function
-        Zeroth Fourier mode of the intensity with argument ``tau`` (type: array or float)
-        or, if ``interpolate_mu=True``, with arguments ``(mu, tau)`` each of type array or float.
-        Returns an ndarray with axes corresponding to variation with ``mu`` and ``tau`` respectively,
-        where ``mu`` are the quadrature nodes ``mu_arr`` unless ``interpolate_mu=True``.
-        This function is useful for calculating actinic fluxes and other quantities of interest,
-        but reclassification of delta-scaled flux and other corrections must be done manually
-        (for actinic flux ``subroutines.generate_diff_act_flux_funcs`` will automatically perform the reclassification).
-        Pass ``tau_derivative_order = 1`` or ``-1`` (defaults to ``0``)
-        to switch to the derivative or an antiderivative of this function with respect to ``tau``.
-        Carries ``tau_arr`` and ``mu_arr`` as attributes.
-    u(tau, phi) or u(mu, tau, phi) : function, optional
-        Not returned if ``only_flux=True``.
-        Intensity function with arguments ``(tau, phi)`` each of type array or float
-        or, if ``interpolate_mu=True``, with arguments ``(mu, tau, phi)`` each of type array or float.
-        Returns an ndarray with axes corresponding to variation with ``mu, tau, phi`` respectively,
-        where ``mu`` are the quadrature nodes ``mu_arr`` unless ``interpolate_mu=True``.
-        Pass ``tau_derivative_order = 1`` or ``-1`` (defaults to ``0``)
-        to switch to the derivative or an antiderivative of this function with respect to ``tau``.
-        Pass ``return_Fourier_error = True`` (defaults to ``False``) to also return the
-        Cauchy / Fourier convergence evaluation (type: float) for the last Fourier term,
-        over the points at which the intensity is evaluated, i.e. to return the tuple ``(intensity, error)``.
-        Carries ``tau_arr`` and ``mu_arr`` as attributes.
+        Zeroth Fourier mode of the intensity, excluding NT corrections, with axes ``mu, tau``.
+        For actinic fluxes, pass it to ``subroutines.generate_diff_act_flux_funcs``.
+    u(tau, phi) or u(mu, tau, phi) : function
+        Intensity with axes ``mu, tau, phi``. Not returned if ``only_flux=True``.
+        Pass ``return_Fourier_error=True`` to instead return the tuple ``(intensity, error)``, where ``error`` (float)
+        is the relative size of the last Fourier term, see section 3.6 of the Comprehensive Documentation.
+
+    Notes
+    -----
+    The arguments of the output functions are arrays or floats; a float does not add an axis to the output.
+    The ``mu`` axis of ``u0`` and ``u`` corresponds to ``mu_arr``, or to the argument ``mu`` if ``interpolate_mu=True``.
+
+    Pass ``tau_derivative_order=1`` or ``-1`` to any output function to switch to its derivative or an antiderivative
+    with respect to ``tau``. The antiderivatives are not continuous across layers, so integrate layer by layer
+    and sum, see section 3.6 of the Comprehensive Documentation. For example,
+    ``flux_up(tau_arr, -1) - flux_up(np.insert(np.nextafter(tau_arr[:-1], np.inf), 0, 0), -1)``
+    will produce an array of the tau-integral over each layer.
+
+    Every output function carries ``tau_arr`` as an attribute; ``u0`` and ``u`` also carry ``mu_arr``.
+
     """
 
     """
@@ -244,14 +240,16 @@ def pydisort(
     | `beam_arr_with_0`            | `NLayers + 1`        |
     """
     
-    # Turn floats into arrays
+    # Turn the inputs into new arrays of floats. This drops the mask of a masked array, 
+    # so that the fill values under it face the input checks
     # --------------------------------------------------------------------------------------------------------------------------
-    tau_arr = np.atleast_1d(tau_arr).copy()
-    omega_arr = np.atleast_1d(omega_arr).copy()
-    Leg_coeffs_all = np.atleast_2d(Leg_coeffs_all).copy()
-    f_arr = np.atleast_1d(f_arr).copy()
-    s_poly_coeffs = np.atleast_2d(s_poly_coeffs)
-    radii_arr = np.atleast_1d(radii_arr)
+    tau_arr = np.array(tau_arr, dtype=float, ndmin=1)
+    omega_arr = np.array(omega_arr, dtype=float, ndmin=1)
+    Leg_coeffs_all = np.array(Leg_coeffs_all, dtype=float, ndmin=2)
+    f_arr = np.array(f_arr, dtype=float, ndmin=1)
+    s_poly_coeffs = np.array(s_poly_coeffs, dtype=float, ndmin=2)
+    radii_arr = np.array(radii_arr, dtype=float, ndmin=1)
+    tau_arr.setflags(write=False)  # It is also an attribute of the output functions
     # --------------------------------------------------------------------------------------------------------------------------
     
     # Setup
@@ -261,7 +259,7 @@ def pydisort(
     if only_flux:
         NFourier = 1 # We only need to solve for the 0th Fourier mode to compute the flux
     elif NFourier is None:
-        NFourier = NLeg
+        NFourier = NQuad
     if np.all(s_poly_coeffs == 0):
         Nscoeffs = 0
     else:
@@ -290,7 +288,7 @@ def pydisort(
     if not NLeg > 0:
         raise ValueError("The number of phase function Legendre coefficients must be positive.") 
     if not NLeg <= NLeg_all:
-        raise ValueError("`NLeg` cannot be larger than the number of phase function Legendre coefficients provided.")
+        raise ValueError("`NLeg` (defaults to `NQuad`) cannot be larger than the number of phase function Legendre coefficients provided.")
     # Ensure that the first dimension of the following inputs corresponds to the number of layers
     if not np.shape(Leg_coeffs_all)[0] == NLayers:
         raise ValueError("The zeroth dimension of the shape of `Leg_coeffs_all` does not match the number of layers which is deduced from the length of `tau_arr`.")
@@ -313,8 +311,8 @@ def pydisort(
         raise ValueError("The number of streams must be even.")
     if not NFourier > 0:
         raise ValueError("The number of Fourier modes to use in the solution must be positive.")
-    if not NFourier <= NLeg:
-        raise ValueError("The number of Fourier modes to use in the solution must be less than or equal to the number of phase function Legendre coefficients used.")
+    if not NFourier <= NQuad:
+        raise ValueError("The number of Fourier modes to use in the solution must be less than or equal to the number of streams.")
     # Not strictly necessary but there will be tremendous inaccuracies if this is violated
     if not NLeg <= NQuad:
         raise ValueError("There should be more streams than the number of phase function Legendre coefficients used.")
@@ -367,6 +365,8 @@ def pydisort(
     # The BDRF Fourier modes in the solution; those beyond only singly reflect the direct beam (refer to sections 1.6.1
     # and 3.1.1 of the Comprehensive Documentation).
     NBDRF = NFourier if BDRF_is_function else len(BDRF)
+    if not BDRF_is_function:
+        BDRF = BDRF.copy()  # The output functions read it when they are called
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Generation of "double-Gauss" quadrature weights and points (refer to section 3.3 of the Comprehensive Documentation)
@@ -406,9 +406,6 @@ def pydisort(
     # Enforce Kirchhoff's Law of Thermal Radiation: absorptivity equals emissivity
     scaled_s_poly_coeffs = scaled_s_poly_coeffs * (1 - omega_arr)[:, None]
 
-    if np.any(scaled_omega_arr > 1 - 1e-6):
-        warnings.warn("Some delta-scaled single-scattering albedos are very close to 1 which may cause numerical instability.")
-    
     I0_div_4pi = I0 / (4 * pi)
     # --------------------------------------------------------------------------------------------------------------------------
 
@@ -422,7 +419,7 @@ def pydisort(
         returns the layer indices and delta-scaled `tau` for the evaluation grid `tau`.
         """
         if not (np.all(tau >= 0) and np.all(tau <= tau_arr[-1])):
-            raise ValueError("tau input outside the tau range specified for the atmosphere (check `tau_arr`).")
+            raise ValueError(f"tau input outside the tau range specified for the atmosphere, 0 to {tau_arr[-1]} per `tau_arr`.")
         if tau_derivative_order is True or tau_derivative_order not in (-1, 0, 1):
             raise ValueError("`tau_derivative_order` must be -1 (antiderivative), 0 or 1 (derivative).")
         # Atmospheric layer indices: smallest l with tau <= tau_arr[l]

@@ -102,7 +102,9 @@ def test_PS_vs_Stamnes_DISORT(case):
 
     # The plane-parallel solution is far from these results, i.e. the correction matters for this test
     flup = results["flup"]
-    assert np.max(np.abs(solve(radii_arr=np.array([]))[1](results["utau"]) - flup)) / np.max(np.abs(flup)) > 5e-2
+    _, flux_up_PP, _, _, _ = solve(radii_arr=np.array([]))
+    max_diff = np.max(np.abs(flux_up_PP(results["utau"]) - flup))
+    assert max_diff / np.max(np.abs(flup)) > 5e-2
 
 
 # ===== Consistency tests =====

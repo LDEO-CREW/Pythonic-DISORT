@@ -304,3 +304,46 @@ def test_Ie(): # no beam source: only boundary and isotropic sources
         diff, tol = _compare_antiderivative(func, tau_arr)
         assert diff <= tol
     # ------------------------------------------------------------------------------------------------------------------
+
+
+
+def test_If():
+    print()
+    print("################################################ Test If ##################################################")
+    print("############ Test integration in an optically thin atmosphere with nearly conservative scattering ##########")
+    print()
+
+    ######################################### PYDISORT ARGUMENTS #######################################
+    tau_arr = np.array([0.01])
+    omega_arr = 1 - 1e-6
+    NQuad = 16
+    Leg_coeffs_all = 0.85 ** np.arange(32)
+    mu0 = 0.6
+    I0 = pi / mu0
+    phi0 = 0.9 * pi
+
+    # Optional (used)
+    f_arr = Leg_coeffs_all[NQuad]
+
+    ####################################################################################################
+
+    # Test points
+    rng = np.random.default_rng(0)  # Seed the RNG
+    phi_arr = rng.uniform(0, 2 * pi, 4)
+    mu_eval = np.repeat([-1, 1], 4) * rng.uniform(0.01, 1, 8)
+
+    # Call pydisort function
+    args = (tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad)
+    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(*args, f_arr=f_arr)[1:]
+    u_at_mu = PythonicDISORT.pydisort(*args, f_arr=f_arr, interpolate_mu=True)[-1]
+
+    for func in (
+        flux_up,
+        lambda tau, *args: flux_down(tau, *args)[0],
+        u0,
+        lambda tau, *args: u(tau, phi_arr, *args),
+        lambda tau, *args: u_at_mu(mu_eval, tau, phi_arr, *args),
+    ):
+        diff, tol = _compare_antiderivative(func, tau_arr)
+        assert diff <= tol
+    # ------------------------------------------------------------------------------------------------------------------

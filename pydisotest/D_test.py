@@ -142,7 +142,8 @@ def test_Dd():
         lambda tau, *args: u(tau, phi_arr, *args),
     ):
         # The derivative of the antiderivative is the function
-        diff, tol = _compare_derivative(lambda tau, tau_derivative_order=0, func=func: func(tau, tau_derivative_order - 1), tau_test_arr)
+        antiderivative = lambda tau, tau_derivative_order=0: func(tau, tau_derivative_order - 1)
+        diff, tol = _compare_derivative(antiderivative, tau_test_arr)
         assert diff <= tol
 
 
@@ -172,3 +173,23 @@ def test_D_input_checks():
         flux_up(np.nan)
     with pytest.raises(ValueError):
         PythonicDISORT.pydisort(tau_arr, omega_arr, Leg_coeffs_all, mu0, np.nan, phi0, NQuad)
+    # The output functions share `tau_arr`, so it is read-only
+    with pytest.raises(ValueError):
+        flux_up.tau_arr[0] = 1
+    # Masked arrays (the default of netCDF4): the fill value of a masked layer is rejected, and a mask alone changes nothing
+    masked_omega_arr = np.ma.masked_array([0.85, 1e20, 0.6], mask=[False, True, False])
+    with pytest.raises(ValueError):
+        PythonicDISORT.pydisort(tau_arr, masked_omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad)
+    u_masked = PythonicDISORT.pydisort(
+        np.ma.masked_array(tau_arr), np.ma.masked_array(omega_arr),
+        np.ma.masked_array(Leg_coeffs_all),
+        mu0, I0, phi0,
+        NQuad,
+        b_pos=1,
+        b_neg=1,
+        f_arr=np.ma.masked_array(f_arr),
+        BDRF=[1],
+        s_poly_coeffs=np.ma.masked_array(s_poly_coeffs),
+        NT_cor=True,
+    )[4]
+    assert np.array_equal(u_masked(tau_test_arr, phi_arr), u(tau_test_arr, phi_arr))

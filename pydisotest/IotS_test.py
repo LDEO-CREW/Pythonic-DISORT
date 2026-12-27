@@ -11,6 +11,7 @@ from PythonicDISORT.subroutines import (
     compute_BC_Fourier_modes,
     compute_BDRF_Fourier_modes,
 )
+from PythonicDISORT._solve_for_gen_and_part_sols import _solve_for_gen_and_part_sols
 from math import pi
 import pytest
 
@@ -19,6 +20,8 @@ import pytest
 # i.e. the intensity functions of `pydisort` when `interpolate_mu=True`
 # ============================================================================================================
 # This subsumes test problem 10 of Stamnes' DISORT (`disotest.f90`), see `test_IotS_reproduces_quadrature_nodes`
+
+pytestmark = pytest.mark.filterwarnings("ignore:`NT_cor=True` has no effect")
 
 rng = np.random.default_rng(0) # Seed the RNG
 NLayers = 5
@@ -64,12 +67,15 @@ def b_neg_function(mu, phi):
     return 0.1 + 0.05 * mu + 0.02 * np.sqrt(1 - mu**2) * (np.cos(phi - 1.0) + np.cos((NQuad + 1) * (phi - 1.0)))
 
 
-def _pydisort(NQuad=NQuad, tau_arr=tau_arr, I0=1.3, b_pos=0.3, b_neg=b_neg, **kwargs):
+
+def _pydisort(
+    NQuad=NQuad, tau_arr=tau_arr, Leg_coeffs_all=Leg_coeffs_all, mu0=0.45, I0=1.3, b_pos=0.3, b_neg=b_neg, **kwargs
+):
     kwargs.setdefault("BDRF", Hapke_BDRF)
     return PythonicDISORT.pydisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
-        0.45, I0, 1.0,
+        mu0, I0, 1.0,
         NQuad,
         f_arr=Leg_coeffs_all[:, NQuad],
         s_poly_coeffs=np.array([[1.0 + l, 0.3, -0.05] for l in range(NLayers)]),
@@ -120,7 +126,8 @@ def test_IotS_vs_Stamnes_DISORT():
 def test_IotS_reproduces_quadrature_nodes():
     # At the quadrature nodes the integration of the source function reproduces the discrete ordinates solution,
     # and the NT corrections at those `mu` values are those at the quadrature nodes.
-    # The same holds for the antiderivative and the derivative with respect to tau, and the fluxes are unaffected.
+    # The same holds for the integral from the top of the layer and the derivative with respect to tau,
+    # and the fluxes are unaffected.
     # The second configuration has the features of test problem 10 of Stamnes' DISORT, which compares
     # USRANG = TRUE at the quadrature nodes against USRANG = FALSE: 4 streams, thick layers and a Lambertian surface.
     # The third configuration has no beam source and BC functions with every Fourier mode, which then drive
@@ -134,6 +141,9 @@ def test_IotS_reproduces_quadrature_nodes():
     for tau_factor, config in configs:
         # Multiplied like `tau_arr`, the bottom of the atmosphere stays on its bottom
         tau_eval_config = tau_factor * tau_eval
+        tau_arr_config = tau_factor * tau_arr
+        layer_tops = np.concatenate([[0], np.nextafter(tau_arr_config[:-1], np.inf)])  # Just inside each layer
+        tau_top = layer_tops[np.searchsorted(tau_arr_config, tau_eval_config)]  # For the layer of each evaluation point
         for NT_cor in (False, True):
             kwargs = dict(NT_cor=NT_cor, tau_arr=tau_factor * tau_arr, **config)
             mu_arr, flux_up_nodes, flux_down_nodes, u0_nodes, u_nodes = _pydisort(**kwargs)
@@ -141,9 +151,15 @@ def test_IotS_reproduces_quadrature_nodes():
             for tau_derivative_order in (0, -1, 1):
                 ref = u_nodes(tau_eval_config, phi_eval, tau_derivative_order)
                 res = u(mu_arr, tau_eval_config, phi_eval, tau_derivative_order)
+                if tau_derivative_order == -1:
+                    ref = ref - u_nodes(tau_top, phi_eval, -1)
+                    res = res - u(mu_arr, tau_top, phi_eval, -1)
                 assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
                 ref0 = u0_nodes(tau_eval_config, tau_derivative_order)
                 res0 = u0(mu_arr, tau_eval_config, tau_derivative_order)
+                if tau_derivative_order == -1:
+                    ref0 = ref0 - u0_nodes(tau_top, -1)
+                    res0 = res0 - u0(mu_arr, tau_top, -1)
                 assert np.max(np.abs(res0 - ref0)) < 1e-12 * np.max(np.abs(ref0))
                 assert np.array_equal(
                     flux_up(tau_eval_config, tau_derivative_order),
@@ -214,27 +230,32 @@ def test_BDRF_function():
     ):
         for NT_cor in (False, True):
             kwargs = dict(NT_cor=NT_cor, NFourier=NFourier)
-            ref = _pydisort(BDRF=modes, **kwargs)
-            res = _pydisort(BDRF=function, **kwargs)
-            ref_IotS = _pydisort(interpolate_mu=True, BDRF=modes, **kwargs)
-            res_IotS = _pydisort(interpolate_mu=True, BDRF=function, **kwargs)
+            _, flux_up_ref, flux_down_ref, u0_ref, u_ref = _pydisort(BDRF=modes, **kwargs)
+            _, flux_up, flux_down, u0, u = _pydisort(BDRF=function, **kwargs)
+            _, _, _, u0_IotS_ref, u_IotS_ref = _pydisort(interpolate_mu=True, BDRF=modes, **kwargs)
+            _, _, _, u0_IotS, u_IotS = _pydisort(interpolate_mu=True, BDRF=function, **kwargs)
             for tau_derivative_order in (0, -1, 1):
                 pairs = (
-                    (res[1](tau_eval, tau_derivative_order), ref[1](tau_eval, tau_derivative_order)),
-                    (res[2](tau_eval, tau_derivative_order), ref[2](tau_eval, tau_derivative_order)),
-                    (res[3](tau_eval, tau_derivative_order), ref[3](tau_eval, tau_derivative_order)),
-                    (res[4](tau_eval, phi_eval, tau_derivative_order), ref[4](tau_eval, phi_eval, tau_derivative_order)),
-                    (res_IotS[3](mu_eval, tau_eval, tau_derivative_order), ref_IotS[3](mu_eval, tau_eval, tau_derivative_order)),
-                    (res_IotS[4](mu_eval, tau_eval, phi_eval, tau_derivative_order),
-                     ref_IotS[4](mu_eval, tau_eval, phi_eval, tau_derivative_order)),
+                    (flux_up(tau_eval, tau_derivative_order), flux_up_ref(tau_eval, tau_derivative_order)),
+                    (flux_down(tau_eval, tau_derivative_order), flux_down_ref(tau_eval, tau_derivative_order)),
+                    (u0(tau_eval, tau_derivative_order), u0_ref(tau_eval, tau_derivative_order)),
+                    (u(tau_eval, phi_eval, tau_derivative_order), u_ref(tau_eval, phi_eval, tau_derivative_order)),
+                    (u0_IotS(mu_eval, tau_eval, tau_derivative_order), u0_IotS_ref(mu_eval, tau_eval, tau_derivative_order)),
+                    (u_IotS(mu_eval, tau_eval, phi_eval, tau_derivative_order),
+                     u_IotS_ref(mu_eval, tau_eval, phi_eval, tau_derivative_order)),
                 )
                 for res_values, ref_values in pairs:
                     assert np.max(np.abs(np.subtract(res_values, ref_values))) < 1e-12 * np.max(np.abs(ref_values))
                     
     mu = np.abs(mu_eval)
     for function, modes in ((BDRF, BDRF_modes), (lambda mu, neg_mup, dphi: 0.2, [0.2])):
-        res, ref = generate_emissivity_from_BDRF(NQuad // 2, function), generate_emissivity_from_BDRF(NQuad // 2, modes)
-        res, ref = res(mu), ref(mu) if callable(ref) else ref
+        emissivity_from_function = generate_emissivity_from_BDRF(NQuad // 2, function)
+        emissivity_from_modes = generate_emissivity_from_BDRF(NQuad // 2, modes)
+        res = emissivity_from_function(mu)
+        if callable(emissivity_from_modes):
+            ref = emissivity_from_modes(mu)
+        else:  # It is a float for the constant BDRF
+            ref = emissivity_from_modes
         assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
     emissivity = generate_emissivity_from_BDRF(NQuad // 2, BDRF)
     assert np.array_equal(emissivity(mu[:, None]), emissivity(mu)[:, None])
@@ -250,15 +271,17 @@ def test_BC_function():
     # quadrature nodes and at arbitrary `mu`, and the Fourier modes of a BC function are those of its definition.
     print()
     for interpolate_mu in (False, True):
-        ref = _pydisort(interpolate_mu=interpolate_mu)
-        res = _pydisort(interpolate_mu=interpolate_mu, b_pos=lambda mu, phi: 0.3, b_neg=lambda mu, phi: 0.1)
+        _, flux_up_ref, flux_down_ref, u0_ref, u_ref = _pydisort(interpolate_mu=interpolate_mu)
+        _, flux_up, flux_down, u0, u = _pydisort(
+            interpolate_mu=interpolate_mu, b_pos=lambda mu, phi: 0.3, b_neg=lambda mu, phi: 0.1
+        )
         args = (mu_eval, tau_eval) if interpolate_mu else (tau_eval,)
         for tau_derivative_order in (0, -1, 1):
-            assert np.array_equal(res[1](tau_eval, tau_derivative_order), ref[1](tau_eval, tau_derivative_order))
-            assert np.array_equal(res[2](tau_eval, tau_derivative_order), ref[2](tau_eval, tau_derivative_order))
-            assert np.array_equal(res[3](*args, tau_derivative_order), ref[3](*args, tau_derivative_order))
+            assert np.array_equal(flux_up(tau_eval, tau_derivative_order), flux_up_ref(tau_eval, tau_derivative_order))
+            assert np.array_equal(flux_down(tau_eval, tau_derivative_order), flux_down_ref(tau_eval, tau_derivative_order))
+            assert np.array_equal(u0(*args, tau_derivative_order), u0_ref(*args, tau_derivative_order))
             assert np.array_equal(
-                res[4](*args, phi_eval, tau_derivative_order), ref[4](*args, phi_eval, tau_derivative_order)
+                u(*args, phi_eval, tau_derivative_order), u_ref(*args, phi_eval, tau_derivative_order)
             )
 
     mu = np.abs(mu_eval)
@@ -270,6 +293,103 @@ def test_BC_function():
     assert np.array_equal(compute_BC_Fourier_modes(0.1, mu, 1.0, 3), [np.full(mu.size, 0.1), np.zeros(mu.size), np.zeros(mu.size)])
 
 
+
+def test_azimuths_passed_to_functions():
+    # `u` must accept any `phi` but call the BC and BDRF functions only within [0, 2pi] and [0, pi] respectively, on which
+    # their Fourier modes are computed, since users may tabulate them there. The functions are NaN outside these intervals.
+    print()
+    phi = np.array([-7, -0.5, 0, 4, 2 * pi, 7])
+    b_neg_principal = lambda mu, phi: np.where((phi >= 0) & (phi <= 2 * pi), b_neg_function(mu, phi), np.nan)
+    BDRF_principal = lambda mu, neg_mup, dphi: np.where(
+        (dphi >= 0) & (dphi <= pi), Hapke_BDRF(mu, neg_mup, dphi), np.nan
+    )
+    for interpolate_mu in (False, True):
+        args = (mu_eval, tau_eval, phi) if interpolate_mu else (tau_eval, phi)
+        ref = _pydisort(interpolate_mu=interpolate_mu, b_neg=b_neg_function)[-1](*args)
+        res = _pydisort(interpolate_mu=interpolate_mu, b_neg=b_neg_principal, BDRF=BDRF_principal)[-1](*args)
+        assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
+
+
+@pytest.fixture
+def NFourier_solved(monkeypatch):
+    # Tests that `pydisort` only solves the necessary Fourier modes, which cannot be seen from the intensities
+    # since they agree either way. The solver is wrapped to record how many modes each call to `pydisort` solves.
+    NFourier_solved = []
+
+    def solve_and_record(NFourier, *args):
+        NFourier_solved.append(NFourier)
+        return _solve_for_gen_and_part_sols(NFourier, *args)
+
+    monkeypatch.setattr("PythonicDISORT._assemble_intensity_and_fluxes._solve_for_gen_and_part_sols", solve_and_record)
+    return NFourier_solved
+
+
+
+def test_phi_independent_intensity(NFourier_solved):
+    # If there is no beam or it is vertical, and the BCs do not vary with `phi`, then only the zeroth Fourier mode is
+    # solved for and the Fourier error is exactly 0. Skipping the other modes must not change the intensity.
+    # The references (which solve for every mode) use a negligible beam and a negligibly slanted beam.
+    print()
+    emission = lambda mu, phi: 0.2 * emissivity(mu)
+    for config, near_limit in (
+        ({"I0": 0}, {"I0": 1e-20}),
+        ({"I0": 0, "b_pos": emission}, {"I0": 1e-20, "b_pos": emission}),
+        ({"mu0": 1}, {"mu0": 1 - 1e-14}),
+    ):
+        for interpolate_mu in (False, True):
+            args = (mu_eval, tau_eval, phi_eval) if interpolate_mu else (tau_eval, phi_eval)
+            u = _pydisort(NT_cor=True, interpolate_mu=interpolate_mu, **config)[-1]
+            u_near_limit = _pydisort(NT_cor=True, interpolate_mu=interpolate_mu, **near_limit)[-1]
+            assert NFourier_solved[-2:] == [1, NQuad]
+            res, Fourier_error = u(*args, return_Fourier_error=True)
+            ref = u_near_limit(*args)
+            diff = np.max(np.abs(res - ref)) / np.max(np.abs(ref))
+            print(f"Limit in {list(config)}, interpolate_mu={interpolate_mu}: max diff relative to max {diff:.2e}")
+            assert diff < 1e-6
+            assert Fourier_error == 0
+
+    # Every Fourier mode is solved for if a BC varies with `phi`
+    _pydisort(I0=0, b_neg=b_neg_function)
+    assert NFourier_solved[-1] == NQuad
+
+
+
+def test_unscattered_Fourier_modes(NFourier_solved):
+    # The trailing Fourier modes are not solved for if no layer scatters them, and the Fourier error is then 0.
+    # Skipping them must not change the intensity. To get the reference, which solves for every mode, we add 1e-9 to
+    # the last phase function coefficient so that the last mode is scattered.
+    print()
+    isotropic = 0.0 ** np.arange(64)
+    Rayleigh = isotropic.copy()
+    Rayleigh[2] = 0.1
+    weakly_peaked = 0.01 ** np.arange(64)  # Its coefficients of degree >= 5 are negligible
+    BDRF_modes = [0.2, lambda mu, neg_mup: 0.1 * np.outer(np.sqrt(1 - mu**2), np.sqrt(1 - neg_mup**2))]
+    for Leg_coeffs, config, NFourier_needed in (
+        (isotropic, {}, 1),
+        (Rayleigh, {"b_pos": b_pos_function}, 3),
+        (weakly_peaked, {}, 5),
+        # The Fourier modes of `b_neg` which the BDRF reflects must be solved for
+        (isotropic, {"b_neg": b_neg_function, "BDRF": []}, 1),
+        (isotropic, {"b_neg": b_neg_function, "BDRF": BDRF_modes}, 2),
+        (isotropic, {"b_neg": b_neg_function}, NQuad),
+    ):
+        Leg_coeffs_all = np.tile(Leg_coeffs, (NLayers, 1))
+        Leg_coeffs_all_perturbed = Leg_coeffs_all.copy()
+        Leg_coeffs_all_perturbed[:, NQuad - 1] += 1e-9
+        for interpolate_mu in (False, True):
+            args = (mu_eval, tau_eval, phi_eval) if interpolate_mu else (tau_eval, phi_eval)
+            kwargs = dict(NT_cor=True, interpolate_mu=interpolate_mu, **config)
+            u = _pydisort(Leg_coeffs_all=Leg_coeffs_all, **kwargs)[-1]
+            u_all_modes = _pydisort(Leg_coeffs_all=Leg_coeffs_all_perturbed, **kwargs)[-1]
+            assert NFourier_solved[-2:] == [NFourier_needed, NQuad]
+            res, Fourier_error = u(*args, return_Fourier_error=True)
+            ref = u_all_modes(*args)
+            diff = np.max(np.abs(res - ref)) / np.max(np.abs(ref))
+            print(f"{NFourier_needed} modes, interpolate_mu={interpolate_mu}: max diff relative to max {diff:.2e}")
+            assert diff < 1e-7
+            assert Fourier_error == 0 or NFourier_needed == NQuad
+
+
 def test_IotS_Fourier_error():
     print()
     u = _pydisort(interpolate_mu=True)[-1]
@@ -279,6 +399,90 @@ def test_IotS_Fourier_error():
         assert np.isscalar(Fourier_error) and Fourier_error >= 0
     # Fourier modes >= 1 vanish at mu = +-1
     assert u(np.array([1.0, -1.0]), tau_eval, phi_eval, 0, True)[1] < 1e-12
+    # Consequently, `NFourier = 1` is exact, 
+    # though our convention is to set the Fourier error to `NaN` when `NFourier=1`.
+    for NT_cor in (False, True):
+        u_ref = _pydisort(interpolate_mu=True, NT_cor=NT_cor)[-1]
+        u = _pydisort(interpolate_mu=True, NT_cor=NT_cor, NFourier=1)[-1]
+        ref = u_ref(np.array([1.0, -1.0]), tau_eval, phi_eval)
+        res, Fourier_error = u(np.array([1.0, -1.0]), tau_eval, phi_eval, 0, True)
+        assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
+        assert np.isnan(Fourier_error)
+
+
+
+def test_Fourier_error_is_last_change():
+    # The Fourier error is the relative change of the intensity from its last Fourier mode:
+    # max |u(NFourier) - u(NFourier - 1)| / |u(NFourier)|, as in `test_NT_Fourier_error`. It thus excludes the BCs which
+    # are transmitted and the direct beam which the BDRF reflects, since they are exact whatever `NFourier` is.
+    print()
+    BDRF_modes = [0.2, lambda mu, neg_mup: 0.1 * np.outer(np.sqrt(1 - mu**2), np.sqrt(1 - neg_mup**2))]
+    for config in (
+        {"BDRF": BDRF_modes},
+        {"b_neg": b_neg_function},
+        {"b_pos": b_pos_function},
+        {"b_neg": b_neg_function, "NLeg": 1},  # `NFourier > NLeg`
+    ):
+        for NT_cor in (False, True):
+            for interpolate_mu in (False, True):
+                # Near the boundaries, where the entering intensity is largest
+                args = ([0, tau_arr[-1]], phi_eval)
+                if interpolate_mu:
+                    args = (mu_eval,) + args
+                kwargs = dict(NT_cor=NT_cor, interpolate_mu=interpolate_mu, **config)
+                u = _pydisort(NFourier=2, **kwargs)[-1]
+                u_prev = _pydisort(NFourier=1, **kwargs)[-1]
+                for tau_derivative_order in (0, -1, 1):
+                    vals, Fourier_error = u(*args, tau_derivative_order, True)
+                    ref = np.max(np.abs(vals - u_prev(*args, tau_derivative_order)) / np.abs(vals))
+                    print(f"{list(config)}, order {tau_derivative_order}: error {Fourier_error:.6e}, change {ref:.6e}")
+                    assert np.abs(Fourier_error - ref) <= 1e-8 * ref
+
+
+
+def test_Fourier_error_NLeg_1():
+    # With `NLeg = 1` only the zeroth mode is scattered, so the Fourier error is 0 unless `NFourier = 1` is passed
+    print()
+    for NT_cor in (False, True):
+        for interpolate_mu in (False, True):
+            args = (mu_eval, tau_eval, phi_eval) if interpolate_mu else (tau_eval, phi_eval)
+            kwargs = dict(NLeg=1, NT_cor=NT_cor, interpolate_mu=interpolate_mu)
+            assert _pydisort(**kwargs)[-1](*args, return_Fourier_error=True)[1] == 0
+            assert np.isnan(_pydisort(NFourier=1, **kwargs)[-1](*args, return_Fourier_error=True)[1])
+
+
+
+def test_small_NLeg():
+    # If the phase function has only `NLeg` coefficients, then `NLeg` gives the same solution as `NLeg = NQuad`, even
+    # though the BDRF reflects the Fourier modes >= `NLeg` of `b_neg`, most noticeably if the atmosphere is thin
+    print()
+    b_neg = lambda mu, phi: 0.1 * np.exp(np.sqrt(1 - mu**2) * np.cos(phi - 1.0))  # Has every Fourier mode
+    for NLeg in (1, 3):
+        kwargs = dict(Leg_coeffs_all=Leg_coeffs_all * (np.arange(64) < NLeg), tau_arr=0.02 * tau_arr, b_neg=b_neg)
+        for interpolate_mu in (False, True):
+            args = (0.02 * tau_eval, phi_eval)
+            if interpolate_mu:
+                args = (mu_eval,) + args
+            for cache_asso_leg in (None, "no_mu0", "mu0"):
+                kwargs.update(interpolate_mu=interpolate_mu, cache_asso_leg=cache_asso_leg)
+                ref, Fourier_error_ref = _pydisort(**kwargs)[-1](*args, return_Fourier_error=True)
+                res, Fourier_error = _pydisort(NLeg=NLeg, **kwargs)[-1](*args, return_Fourier_error=True)
+                assert np.max(np.abs(res - ref)) <= 1e-12 * np.max(np.abs(ref))
+                assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-12
+
+
+def test_NaN_Fourier_error(NFourier_solved):
+    # If the intensity has a `NaN`, then the Fourier error should also be `NaN`
+    b_pos = lambda mu, phi: np.where(phi == phi_eval[0], np.nan, 0.2 * emissivity(mu))
+    for I0, NFourier_needed in ((1.3, NQuad), (0, 1)):
+        for NT_cor in (False, True):
+            for interpolate_mu in (False, True):
+                args = (mu_eval, tau_eval, phi_eval) if interpolate_mu else (tau_eval, phi_eval)
+                u = _pydisort(I0=I0, b_pos=b_pos, NT_cor=NT_cor, interpolate_mu=interpolate_mu)[-1]
+                assert NFourier_solved[-1] == NFourier_needed
+                res, Fourier_error = u(*args, return_Fourier_error=True)
+                assert np.any(np.isnan(res)) and not np.all(np.isnan(res))
+                assert np.isnan(Fourier_error)
 
 
 # ===== Identity tests =====
@@ -305,6 +509,13 @@ def test_IotS_boundary_conditions():
         (u0(mu_up, tau_arr[-1]), compute_BC_Fourier_modes(b_pos_function, mu_up, 1.0, 1)[0]),
     ):
         assert np.max(np.abs(res - ref)) <= 1e-12 * np.max(np.abs(ref))
+
+    # The BCs hold even for a narrow (non-beam) source in `b_neg` which the quadrature nodes miss. 
+    # The solver sees no `phi` dependence and only solves for the zeroth mode (as intended).
+    # The function `u` gets the source directly from `b_neg`.
+    narrow_source = lambda mu, phi: 1.0 * ((np.abs(mu - 0.6) < 1e-3) & (np.abs(phi - 1.0) < 1e-3))
+    u = _pydisort(interpolate_mu=True, I0=0, b_neg=narrow_source)[-1]
+    assert np.abs(u(-0.6, 0, 1.0) - 1) <= 1e-12
 
 
 def test_IotS_antiderivative():
@@ -341,6 +552,15 @@ def test_BDRF_function_input_checks():
         _pydisort(BDRF=0.2)
     with pytest.raises(ValueError):
         _pydisort(BDRF=[lambda mu, neg_mup: 0.1 + 0.05 * mu * neg_mup])
+    # A mode may be a 0-d array but not a larger one, and changing the list after the solve must not change `u`
+    with pytest.raises(TypeError):
+        _pydisort(I0=0, BDRF=[np.full((NQuad // 2, NQuad // 2), 0.1)])
+    assert generate_emissivity_from_BDRF(NQuad // 2, [np.array(0.1)]) == 0.9
+    BDRF = [np.array(0.1)]
+    u = _pydisort(interpolate_mu=True, BDRF=BDRF)[-1]
+    BDRF[0] = 0.8
+    ref = _pydisort(interpolate_mu=True, BDRF=[0.1])[-1](mu_eval, tau_eval, phi_eval)
+    assert np.array_equal(u(mu_eval, tau_eval, phi_eval), ref)
 
 
 def test_BC_function_input_checks():
@@ -353,6 +573,20 @@ def test_BC_function_input_checks():
     ):
         with pytest.raises(ValueError):
             _pydisort(**kwargs)
+
+
+
+@pytest.mark.filterwarnings("error:`b_pos` and `b_neg` must be even")
+def test_BC_function_evenness(monkeypatch):
+    """Functions which are not even about `phi0` (1 here), if only slightly, must cause a warning
+    which reports the tested angles, but even functions must not."""
+    monkeypatch.setattr(PythonicDISORT.subroutines, "_rng", np.random.default_rng(0))  # Seed the tested angles
+    uneven = lambda mu, phi: 2 + 1e-4 * np.sign(np.sin(phi - 1.0))
+    for name in ("b_pos", "b_neg"):
+        with pytest.warns(UserWarning, match=r"must be even .* `phi = \d\.\d{3}` and `\d\.\d{3}`"):
+            _pydisort(**{name: uneven})
+    u = _pydisort(b_pos=b_pos_function, b_neg=b_neg_function, interpolate_mu=True)[4]
+    u(mu_eval, tau_eval, phi_eval)
 
 
 def test_IotS_input_checks():

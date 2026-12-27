@@ -128,10 +128,12 @@ def _solve_for_coeffs(
     # The views of the LHS blocks, which every Fourier mode rewrites.
     top_left, top_right = _block(0, 0, N), _block(0, N, N)
     bottom_left, bottom_right = _block(i_bot, j_bot_left, N), _block(i_bot, i_bot, N)
-    lo_nn, lo_pn, lo_p, hi_n, hi_np, hi_pp = (
-        _blocks_batched(i0, j0, nrows)
-        for i0, j0, nrows in ((N, 0, N), (2 * N, 0, N), (N, N, NQuad), (N, NQuad, NQuad), (N, 3 * N, N), (2 * N, 3 * N, N))
-    )
+    lo_nn = _blocks_batched(N, 0, N)
+    lo_pn = _blocks_batched(2 * N, 0, N)
+    lo_p = _blocks_batched(N, N, NQuad)
+    hi_n = _blocks_batched(N, NQuad, NQuad)
+    hi_np = _blocks_batched(N, 3 * N, N)
+    hi_pp = _blocks_batched(2 * N, 3 * N, N)
 
     # Some kind of loop over `NFourier` must exist since LAPACK's banded solver cannot batch-solve
     for m in range(NFourier):

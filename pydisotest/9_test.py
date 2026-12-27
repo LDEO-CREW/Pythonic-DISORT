@@ -11,7 +11,7 @@ import pytest
 # atmosphere and random test points, which `9_test.ipynb` saves. In 9corrections Stamnes' DISORT uses 4 times as many
 # streams.
 
-tau_arr = np.array([np.sum(np.arange(i + 2)) for i in range(6)], dtype=float)  # Six layers of different thicknesses
+tau_arr = np.cumsum(np.arange(1, 7), dtype=float)  # Six layers of different thicknesses
 omega_arr = 0.6 + np.arange(1, 7) * 0.05
 NQuad = 8
 isotropic = np.zeros((6, 9))

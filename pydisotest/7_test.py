@@ -78,6 +78,7 @@ def test_7(case):
         mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(**cases[case])
         u_at_mu = PythonicDISORT.pydisort(**cases[case], interpolate_mu=True)[-1]
         errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
-    # 7b alone allows ten times the usual tolerance for the fluxes, see `7_test.ipynb`
-    flux_tol_factor = 10 if case == "7b" else 1
-    assert all(np.all(errors[name] <= (flux_tol_factor if name.endswith("flux") else 1) * tols[name]) for name in errors)
+    if case == "7b":  # It alone allows ten times the usual tolerance for the fluxes, see `7_test.ipynb`
+        for name in ("upward flux", "diffuse downward flux", "direct flux"):
+            tols[name] *= 10
+    assert all(np.all(errors[name] <= tols[name]) for name in errors)

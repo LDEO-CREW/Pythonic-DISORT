@@ -1,7 +1,11 @@
+import warnings
+
 import numpy as np
 import scipy as sc
 from math import pi
 from functools import lru_cache
+
+_rng = np.random.default_rng()  # For `compute_BC_Fourier_modes`; it leaves the global random state of users alone
 
 
 def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
@@ -115,7 +119,7 @@ def blackbody_contrib_to_BCs(T, WVNMLO, WVNMHI, **kwargs):
     float or array
         The blackbody emission ``B_Planck`` at each temperature, with units W / (m^2 sr).
     """
-    return np.squeeze(sc.integrate.quad_vec(lambda WVNM: Planck(T, WVNM), WVNMLO, WVNMHI, **kwargs)[0])
+    return sc.integrate.quad_vec(lambda WVNM: Planck(T, WVNM), WVNMLO, WVNMHI, **kwargs)[0]
 
 
 
@@ -140,13 +144,14 @@ def calculate_nu(mu, phi, mu_p, phi_p):
         Cosine of scattering angles which axes capture variation with ``mu, phi, mu_p, phi_p`` respectively.
 
     """
+    shape = np.shape(mu) + np.shape(phi) + np.shape(mu_p) + np.shape(phi_p)
     mu, phi, mu_p, phi_p = np.atleast_1d(mu, phi, mu_p, phi_p)
     nu = mu_p[None, None, :, None] * mu[:, None, None, None] + np.sqrt(1 - mu_p**2)[
         None, None, :, None
     ] * np.sqrt(1 - mu**2)[:, None, None, None] * np.cos(
         phi_p[None, None, None, :] - phi[None, :, None, None]
     )
-    return np.squeeze(nu)
+    return nu.reshape(shape)[()]
 
 
 
@@ -206,20 +211,31 @@ def compute_BC_Fourier_modes(b, mu, phi0, NFourier, Nphi=256):
 
     Returns
     -------
-    2darray
+    ndarray
         The Fourier modes, with axes corresponding to variation with the mode and ``mu`` respectively.
         A float, or a function which does not vary with ``phi``, has only the zeroth mode.
     """
+    shape = (NFourier, *np.shape(mu))
     mu = np.atleast_1d(mu)
     if callable(b):
         phi, Fourier_weights = _Fourier_weights(Nphi, NFourier)
-        values = np.broadcast_to(b(mu[:, None], np.mod(phi0 + phi, 2 * pi)[None, :]), (mu.size, Nphi))
+        # A sanity, rather than comprehensive or rigorous, check that the BC is even about `phi0`: 
+        # the last azimuth is the mirror image of a random one of the others.
+        i = _rng.integers(Nphi)
+        azimuths = np.mod(phi0 + np.append(phi, -phi[i]), 2 * pi)
+        values = np.broadcast_to(b(mu[:, None], azimuths[None, :]), (mu.size, Nphi + 1))
         if not np.all(values == values[:, :1]):
-            return (values @ Fourier_weights).T
+            unevenness = np.max(np.abs(values[:, i] - values[:, -1])) / np.max(np.abs(values))
+            if unevenness > 1e-5:
+                warnings.warn(
+                    "`b_pos` and `b_neg` must be even in `phi` about `phi0` but at least one is not: its values at"
+                    + f" `phi = {azimuths[i]:.3f}` and `{azimuths[-1]:.3f}` differ by {unevenness:.1e} of its largest value."
+                )
+            return (values[:, :-1] @ Fourier_weights).T.reshape(shape)
         b = values[:, 0]
     modes = np.zeros((NFourier, mu.size))
     modes[0] = b
-    return modes
+    return modes.reshape(shape)
 
 
 
@@ -242,10 +258,11 @@ def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
 
     Returns
     -------
-    3darray
+    ndarray
         The Fourier modes, with axes corresponding to variation with the mode, ``mu`` and ``neg_mup`` respectively.
         Modes beyond the length of a list are zero.
     """
+    shape = (NFourier, *np.shape(mu), *np.shape(neg_mup))
     mu, neg_mup = np.atleast_1d(mu), np.atleast_1d(neg_mup)
     if callable(BDRF):
         phi_BDRF, Fourier_weights = _Fourier_weights(Nphi_BDRF, NFourier)
@@ -253,17 +270,19 @@ def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
             BDRF(mu[:, None, None], neg_mup[None, :, None], phi_BDRF[None, None, :]),
             (mu.size, neg_mup.size, Nphi_BDRF),
         )
-        return np.moveaxis(BDRF_values @ Fourier_weights, -1, 0)
+        return np.moveaxis(BDRF_values @ Fourier_weights, -1, 0).reshape(shape)
     modes = np.zeros((NFourier, mu.size, neg_mup.size))
     for m, mode in enumerate(BDRF[:NFourier]):
-        if not np.isscalar(mode):  # A scalar mode is a constant function
+        if callable(mode):
             mode = mode(mu, neg_mup)
             if not np.shape(mode) == modes.shape[1:]:
                 raise ValueError(
                     "The functions in the `BDRF` list must return arrays of the shape of the outer product of their arguments."
                 )
+        else:
+            mode = float(mode)  # A scalar mode is a constant function
         modes[m] = mode
-    return modes
+    return modes.reshape(shape)
 
 
 
@@ -354,18 +373,15 @@ def generate_diff_act_flux_funcs(u0):
 
     Returns
     -------
-    Fp_act(tau) : function
-        Actinic flux function with argument ``tau`` (type: array) for positive (upward) ``mu`` values.
-        Returns the diffuse flux magnitudes (type: array).
-        Pass ``tau_derivative_order = 1`` or ``-1`` (defaults to ``0``)
-        to switch to the derivative or an antiderivative of this function with respect to ``tau``.
-        Carries ``tau_arr`` as an attribute.
-    Fm_act(tau) : function
-        Actinic flux function with argument ``tau`` (type: array) for negative (downward) ``mu`` values.
-        Returns the diffuse flux magnitudes (type: array).
-        Pass ``tau_derivative_order = 1`` or ``-1`` (defaults to ``0``)
-        to switch to the derivative or an antiderivative of this function with respect to ``tau``.
-        Carries ``tau_arr`` as an attribute.
+    flux_act_up(tau) : function
+        Upward diffuse actinic flux.
+    flux_act_down_diffuse(tau) : function
+        Downward diffuse actinic flux, as a magnitude.
+
+    Notes
+    -----
+    Like the output functions of ``pydisort``, both functions take an array or float ``tau``
+    and optionally ``tau_derivative_order``, and carry ``tau_arr`` as an attribute.
 
     """
     # If `u0` has attribute `_at_quad_nodes`, set `u0` to those values; otherwise use u0 as-is.
@@ -375,13 +391,13 @@ def generate_diff_act_flux_funcs(u0):
 
     # Note that the zeroth axis of the array u0(tau) captures variation with mu
     def flux_act_up(tau, tau_derivative_order=0):
-        return np.squeeze(2 * pi * GL_weights @ u0(tau, tau_derivative_order)[:N])[()]
+        return 2 * pi * GL_weights @ u0(tau, tau_derivative_order)[:N]
 
     def flux_act_down_diffuse(tau, tau_derivative_order=0):
         # `u0` is evaluated first and it validates `tau` and `tau_derivative_order` (no need to repeat the validation here)
         result_without_reclassification = 2 * pi * GL_weights @ u0(tau, tau_derivative_order)[N:]
         act_dscale_reclassification = u0._act_dscale_reclassification(tau, tau_derivative_order)
-        return np.squeeze(result_without_reclassification + act_dscale_reclassification)[()]
+        return (result_without_reclassification + act_dscale_reclassification).reshape(np.shape(tau))[()]
 
     flux_act_up.tau_arr = flux_act_down_diffuse.tau_arr = u0.tau_arr
     return flux_act_up, flux_act_down_diffuse
@@ -408,16 +424,16 @@ def generate_emissivity_from_BDRF(N, BDRF, Nphi_BDRF=192):
     Returns
     -------
     float or function
-        The emissivity of the surface. Multiply the blackbody emission of the surface,
-        ``B_Planck = blackbody_contrib_to_BCs(T_surface, WVNMLO, WVNMHI)``, by it to get the thermal emission
-        contribution to the bottom boundary source ``b_pos``.
-        It is a float if the zeroth Fourier mode of the BDRF is a scalar, e.g. ``b_pos = emissivity * B_Planck``;
-        else it is a function of the cosines ``mu`` (array) of the emitted directions which returns
-        an array of the same shape, e.g. ``b_pos = lambda mu, phi: emissivity(mu) * B``.
+        The emissivity of the surface. It is a float if the zeroth Fourier mode of the BDRF is a scalar,
+        else a function of the cosines ``mu`` (array) of the emitted directions which returns
+        an array of the same shape.
+        In general, the thermal emission contribution to the bottom boundary source ``b_pos`` 
+        is respectively ``emissivity * B_Planck`` or ``lambda mu, phi: emissivity(mu) * B_Planck``, 
+        where ``B_Planck = blackbody_contrib_to_BCs(T_surface, WVNMLO, WVNMHI)``.
     """
     if not callable(BDRF) and len(BDRF) == 0:
         return 1
-    elif not callable(BDRF) and np.isscalar(BDRF[0]):
+    elif not callable(BDRF) and not callable(BDRF[0]):
         return 1 - BDRF[0]
     else:
         mu_arr_pos, W = Gauss_Legendre_quad(N)
@@ -563,6 +579,7 @@ def Planck(T, WVNM):
         Blackbody intensity per unit wavenumber with units W / (m^2 sr cm^-1).
 
     """
+    shape = np.shape(T)
     T = np.atleast_1d(T)
     not_zeros_ind = T != 0
     
@@ -570,7 +587,7 @@ def Planck(T, WVNM):
     # Coded in this way to prevent overflow
     expterm = np.exp(-100 * sc.constants.h * sc.constants.c * WVNM / (sc.constants.k * T[not_zeros_ind]))
     results[not_zeros_ind] = (2e8 * sc.constants.h * sc.constants.c**2 * WVNM**3 * expterm) / (1 - expterm)
-    return np.squeeze(results)[()]
+    return results.reshape(shape)[()]
 
 
 
@@ -618,15 +635,21 @@ def to_diag_ordered_form(A, Nsuperdiags, Nsubdiags):
     2darray
         The diagonal ordered form matrix as required by ``scipy.linalg.solve_banded``.
     """
+    # Each row of the output is a diagonal of `A`, whose entry in column j of `A` is placed in column j.
+    # The unused entries beside the shorter diagonals are arbitrary (their indices wrap around) and are ignored by
+    # `scipy.linalg.solve_banded`
     n = A.shape[0]
     indices = np.arange(n)
 
     return np.concatenate(
         [
+            # The super-diagonals, from the highest, then the main diagonal: rows j - k for k = Nsuperdiags, ..., 0
             A[
                 indices - np.arange(Nsuperdiags, -1, -1)[:, None],
                 indices[None, :],
             ],
+            # The sub-diagonals, from the highest: rows j + k for k = 1, ..., Nsubdiags, but as the negative indices
+            # j + k - n, which count from the last row, since j + k can exceed n - 1
             A[
                 indices - np.arange(n - 1, n - Nsubdiags - 1, -1)[:, None],
                 indices[None, :],
@@ -694,9 +717,11 @@ def transform_weights(weights, c, d, a, b):
 # -------------------------------------------------- Called in the solver -------------------------------------------------------
 
 def _snap_mu(mu):
-    """Checks that the polar angle cosines ``mu`` (array) of the intensity functions of ``pydisort`` with
-    ``interpolate_mu=True`` are between -1 and 1 and returns them with those of ``|mu| < 1e-8`` at ``|mu| = 1e-8``,
-    ``mu = 0`` goes to the upward hemisphere. Near 0 the ``tau``-derivative also loses accuracy."""
+    """Checks that the polar angle cosines ``mu`` (array) are between -1 and 1 and moves them away from 0,
+    for the intensity functions of ``pydisort`` with ``interpolate_mu=True``.
+    Returns ``mu`` with values of ``|mu| < 1e-8`` replaced by ``1e-8`` if ``mu >= 0``, else by ``-1e-8``.
+    Near 0 the ``tau``-derivative also loses accuracy.
+    """
     if not np.all(np.abs(mu) <= 1):
         raise ValueError("mu values must be between -1 and 1.")
     small = np.abs(mu) < 1e-8
@@ -704,34 +729,36 @@ def _snap_mu(mu):
 
 
 
-def _Fourier_error(um_last, cos_last, u):
+def _Fourier_error(um_last, cos_last, u, known_Fourier_error):
     """Cauchy / Fourier convergence evaluation for the last Fourier term of the intensity ``u``:
     the largest ratio of that term to the intensity, over the points where the intensity is not negligible.
 
     Arguments of _Fourier_error
-    |    Variable    |         Shape          |
-    | -------------- | ---------------------- |
-    | ``um_last``    | ``Nmu x Ntau``         | Last Fourier mode of the intensity
-    | ``cos_last``   | ``Nphi``               | Cosine of that mode at each azimuthal angle
-    | ``u``          | ``Nmu x Ntau x Nphi``  |
+    |        Variable         |     Type / Shape       |
+    | ----------------------- | ---------------------- |
+    | ``um_last``             | ``Nmu x Ntau``         | Last Fourier mode of the intensity, without what is exact whatever ``NFourier`` is
+    | ``cos_last``            | ``Nphi``               | Cosine of that mode at each azimuthal angle
+    | ``u``                   | ``Nmu x Ntau x Nphi``  |
+    | ``known_Fourier_error`` | scalar or ``None``     | If not ``None``, it is returned unless ``u`` has a NaN
     """
+    if known_Fourier_error is not None:
+        return np.nan if np.any(np.isnan(u)) else known_Fourier_error
     u_abs = np.abs(u)
-    return np.max(
-        np.divide(
-            np.abs(um_last[:, :, None] * cos_last[None, None, :]),
-            u_abs,
-            out=np.zeros_like(u_abs),
-            where=u_abs > 1e-8 * np.max(u_abs),
-        )
-    )
+    last_term = np.abs(um_last[:, :, None] * cos_last[None, None, :])
+    # Division by infinity excludes the points where the intensity is negligible. 
+    # `<=` is false for NaN, and so `u_abs=NaN` results in NaN.
+    return np.max(last_term / np.where(u_abs <= 1e-8 * np.max(u_abs), np.inf, u_abs))
 
 
 
 @lru_cache(maxsize=32)
 def _Fourier_weights(Nphi, NFourier):
-    """Gauss-Legendre nodes in the azimuthal angle between 0 and pi, about which the BDRF and the BCs are even, and the
-    weights which take a function at them to its first ``NFourier`` modes; (Nphi,) and (Nphi, NFourier),
-    read-only as they are cached."""
+    """Quadrature in the azimuthal angle for the Fourier modes of the BDRF and the BCs.
+    The Gauss-Legendre nodes are between 0 and pi, which suffices because the BDRF and the BCs are even.
+
+    Returns the nodes (``Nphi``) and the weights (``Nphi x NFourier``), both read-only as they are cached.
+    The first ``NFourier`` modes of a function are its values at the nodes @ the weights.
+    """
     phi, W_phi = Gauss_Legendre_quad(Nphi, 0, pi)
     Fourier_weights = (
         np.cos(phi[:, None] * np.arange(NFourier)[None, :])
@@ -746,8 +773,14 @@ def _Fourier_weights(Nphi, NFourier):
 
 @lru_cache(maxsize=32)
 def _asso_leg_recurrence_coeffs(NFourier, NLeg):
-    """Coefficients of the three-term recurrence of ``_asso_leg_table_by_offset``,
-    each of shape (NLeg, NFourier, 1), and its diagonal seed and first-step factors, each of shape (NFourier, 1).
+    """The factors with which ``_asso_leg_table_by_offset`` builds its table, read-only as they are cached.
+
+    Outputs of _asso_leg_recurrence_coeffs
+    |     Variable     |          Shape          |
+    | ---------------- | ----------------------- |
+    | ``c1``, ``c2``   | ``NLeg x NFourier x 1`` | Coefficients of the three-term recurrence
+    | ``diag_factors`` | ``NFourier x 1``        | Factors of the seeds, which are the functions of degree l = m
+    | ``first_step``   | ``NFourier x 1``        | Factors of the first step, from degree l = m to l = m + 1
     """
     ms_all = np.arange(NFourier)
     ells = ms_all[None, :] + np.arange(NLeg)[:, None]                                # Degree l = m + r; (NLeg, NFourier)
@@ -758,10 +791,10 @@ def _asso_leg_recurrence_coeffs(NFourier, NLeg):
     c1[:2] = c2[:2] = 0
     c1[ells >= NLeg] = 0
     c2[ells >= NLeg] = 0
-    # Factors of the diagonal seeds, for all orders at once via a cumulative product over `m`
+    # Factors of the diagonal seeds, for all orders at once via a cumulative product over `m`; zero for m >= NLeg
     diag_factors = np.cumprod(
         np.concatenate([[1.0], -np.sqrt((2 * ms_all[1:] - 1) / (2 * ms_all[1:]))])
-    )
+    ) * (ms_all < NLeg)
     # Factors of the first step of the recurrence
     first_step = np.sqrt(2 * ms_all + 1) * (ms_all + 1 < NLeg)
     outputs = (c1[:, :, None], c2[:, :, None], diag_factors[:, None], first_step[:, None])
@@ -772,15 +805,16 @@ def _asso_leg_recurrence_coeffs(NFourier, NLeg):
 
 
 def _asso_leg_table_by_offset(x, NFourier, NLeg):
-    """Table of the normalized associated Legendre functions of section 3.3.2, with the Condon-Shortley phase
-    like ``scipy.special.lpmv``, for all orders m < NFourier and degrees l < NLeg, built in a single pass by their
-    recurrences.
+    """Table of the normalized associated Legendre functions of section 3.3.2 at each ``x``,
+    for all orders m < ``NFourier`` and degrees l < ``NLeg``.
+    They have the Condon-Shortley phase, like ``scipy.special.lpmv``, and are built in a single pass by their recurrences.
 
     Returns
     -------
-    3darray of shape (NFourier, NLeg, x.size) whose entry [m, r, :] is the function of degree l = m + r
-    (zero if m + r >= NLeg), so that ``table[m, :NLeg - m, :]`` holds all the degrees of order m.
-    The functions of even r are even in ``x`` and those of odd r are odd.
+    3darray
+        The table, with shape (NFourier, NLeg, x.size). Entry [m, r, :] is the function of order m and
+        degree l = m + r, or zero if m + r >= NLeg, so ``table[m, :NLeg - m, :]`` holds all the degrees of order m.
+        The functions of even r are even in ``x`` and those of odd r are odd.
     """
     c1, c2, diag_factors, first_step = _asso_leg_recurrence_coeffs(NFourier, NLeg)
     # Built with the offset r as the zeroth axis so that every step of the recurrence is contiguous,
@@ -800,17 +834,17 @@ def _asso_leg_table_by_offset(x, NFourier, NLeg):
 
 @lru_cache(maxsize=32)
 def _cached_asso_leg_table(N, mu0, NLeg):
-    """In-process cache of ``_asso_leg_table_by_offset`` (see the ``cache_asso_leg`` argument of ``pydisort``) at the
-    positive quadrature nodes ``mu_arr_pos``, which depend only on ``N``, and, unless ``mu0`` is None, at the
-    direct-beam ``-mu0``. The tables are built at the maximal order ``NFourier = NLeg`` and hence shared across all
-    ``NFourier <= NLeg`` (callers slice ``[:NFourier]``). They are keyed on ``(N, mu0, NLeg)`` so that the ``pydisort``
-    calls of a batch run with a fixed discretization can reuse them; with ``mu0`` this is only worthwhile when ``mu0``
-    takes few distinct values (at most ``maxsize``) across many calls, since each new ``mu0`` requires building a whole
-    table. The cached tables are returned read-only. ``maxsize`` bounds the memory footprint; realistic batch runs use
-    a single discretization, i.e. one entry, or one per distinct ``mu0``.
+    """Cached ``_asso_leg_table_by_offset`` at the positive quadrature nodes and, unless ``mu0`` is None,
+    at the direct-beam ``-mu0`` (last column). See the ``cache_asso_leg`` argument of ``pydisort``.
+
+    The table is built for ``NFourier = NQuad`` so that it can be shared: callers slice ``[:NFourier]``.
+    It is read-only as it is cached.
+
+    There is one table for each distinct ``(N, mu0, NLeg)`` and at most ``maxsize`` of them,
+    so caching with ``mu0`` is only worthwhile if ``mu0`` takes few distinct values across many calls.
     """
     mu_arr_pos, _ = Gauss_Legendre_quad(N)
-    table = _asso_leg_table_by_offset(mu_arr_pos if mu0 is None else np.append(mu_arr_pos, -mu0), NLeg, NLeg)
+    table = _asso_leg_table_by_offset(mu_arr_pos if mu0 is None else np.append(mu_arr_pos, -mu0), 2 * N, NLeg)
     table.setflags(write=False)
     return table
 
@@ -847,7 +881,8 @@ def _mathscr_v_coeffs(Nscoeffs, s_poly_coeffs, G, K, G_inv_mu_inv):
     else:  # General case, Nscoeffs >= 3 (also works for Nscoeffs = 1 or 2; the unrolled cases are for speed)
         p = np.arange(Nscoeffs)[:, None]
         q = np.arange(Nscoeffs)[None, :]
-        # `poch(q + 1, p)` is (p + q)! / q!
+        # Entry [l, p, q] is the coefficient of tau^q in the p-th derivative of the source polynomial of layer l;
+        # `poch(q + 1, p)` is (p + q)! / q! and the padding supplies the zero coefficients of degree p + q >= `Nscoeffs`
         source_derivs = np.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * sc.special.poch(q + 1, p)
 
         K_inv_powers = (1 / K)[:, :, None] ** (np.arange(Nscoeffs) + 1)                 # (NLayers, NQuad, p)
@@ -857,8 +892,7 @@ def _mathscr_v_coeffs(Nscoeffs, s_poly_coeffs, G, K, G_inv_mu_inv):
     
 def _poly_tau_derivative(Ncoeffs, coeffs, tau, order):
     """The ``order``-th derivative (an antiderivative if ``order`` is -1) of polynomials in tau, each evaluated
-    at its own value of tau. The exponentials in tau of the solution are instead differentiated by
-    multiplying each by its rate to the power of ``order``.
+    at its own value of tau.
 
     Arguments of _poly_tau_derivative
     |    Variable    |              Shape              |
@@ -871,7 +905,8 @@ def _poly_tau_derivative(Ncoeffs, coeffs, tau, order):
     Returns an array of shape ``Ntau x Nrows``.
     """
     p = np.arange(Ncoeffs)  # Unrolling the Ncoeffs=1 and 2 cases will result in verboseness for minimal speed gain
-    # The derivative of tau^p is p! / (p - order)! * tau^(p - order), which is zero if order > p
+    # The derivative of tau^p is p! / (p - order)! * tau^(p - order), which is zero if order > p.
+    # `poch` is the ratio of factorials, including that zero; `np.maximum` only prevents a division by zero at tau = 0
     monomials = sc.special.poch(p + 1 - order, order) * tau[:, None] ** np.maximum(p - order, 0)
     return (coeffs @ monomials[:, :, None])[:, :, 0]    
     
@@ -879,9 +914,11 @@ def _poly_tau_derivative(Ncoeffs, coeffs, tau, order):
 # ------------------------------------------ Called in tests and test notebooks -------------------------------------------------
 
 def _add_random_test_points(umu, phi, utau, tau_BoA, case):
-    """Adds the top and bottom (``tau_BoA``) of the atmosphere, 8 random polar angles, 4 random azimuthal angles and
-    4 random optical depths to the test points (``umu``, ``phi``, ``utau``) at which the ``*_test`` Jupyter Notebooks
-    compare PythonicDISORT against Stamnes' DISORT. The random numbers are seeded by the name of the test ``case``.
+    """Adds random points to the test points (``umu``, ``phi``, ``utau``) at which the ``*_test`` Jupyter Notebooks
+    compare PythonicDISORT against Stamnes' DISORT: 8 polar angles, 4 azimuthal angles and 4 optical depths.
+    Also adds the top and bottom (``tau_BoA``) of the atmosphere.
+    The random numbers are seeded by the name of the test ``case``.
+
     Returns the three arrays, with ``umu`` and ``utau`` in increasing order as Stamnes' DISORT requires.
     """
     rng = np.random.default_rng(list(case.encode()))
@@ -897,19 +934,32 @@ def _add_random_test_points(umu, phi, utau, tau_BoA, case):
 
 
 def _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu):
-    """Pointwise comparisons of PythonicDISORT against Stamnes' DISORT, whose results are in the dictionary
-    ``results`` (keys ``utau``, ``phi``, ``umu``, ``flup``, ``rfldn``, ``rfldir``, ``dfdt``, ``uu_nodes`` and ``uu``).
-    Used in our PyTests and ``*_test`` Jupyter Notebooks. Pass ``None`` for ``flux_up`` and ``flux_down``,
-    ``u`` or ``u_at_mu`` (``interpolate_mu=True``) to skip the fluxes and their tau-derivative, the intensities
-    at the quadrature nodes or the intensities at the polar angles ``umu``. The tau-derivative is skipped if
-    ``results`` has no ``dfdt``. NaN values of Stamnes' DISORT mark excluded points, which are skipped and counted.
-    At each point the tolerance is the larger of ``1e-3`` (fluxes) or ``1e-2`` (the tau-derivative of the net flux,
-    as in the tests of Stamnes' DISORT, and intensities) times the value of Stamnes' DISORT and ``min(1e-3, 1e-4 * S)``,
-    where ``S`` is the largest absolute value of Stamnes' DISORT among the fluxes (also for their tau-derivative),
-    or among the intensities of that set.
+    """Pointwise comparisons of PythonicDISORT against Stamnes' DISORT.
+    Used in our PyTests and ``*_test`` Jupyter Notebooks.
     Prints the largest difference for each output, absolute and relative to the largest absolute value of
-    Stamnes' DISORT for that output. Returns the dictionaries ``errors`` and ``tols`` of the absolute differences
-    and the tolerances, each output flattened over the compared points; the test passes if no error exceeds its tolerance.
+    Stamnes' DISORT for that output.
+
+    Arguments of _compare
+    |          Variable          |          Type          |
+    | -------------------------- | ---------------------- |
+    | ``results``                | dictionary             | Results of Stamnes' DISORT, see below
+    | ``mu_arr``                 | array                  | Quadrature nodes
+    | ``flux_up``, ``flux_down`` | functions or ``None``  | ``None`` skips the fluxes and their tau-derivative
+    | ``u``                      | function or ``None``   | ``None`` skips the intensities at the quadrature nodes
+    | ``u_at_mu``                | function or ``None``   | ``u`` with ``interpolate_mu=True``; ``None`` skips the intensities at ``umu``
+
+    The keys of ``results`` are ``utau``, ``phi``, ``umu``, ``flup``, ``rfldn``, ``rfldir``, ``dfdt``, ``uu_nodes``
+    and ``uu``. The tau-derivative is also skipped if there is no ``dfdt``.
+    NaN values mark excluded points, which are skipped and counted.
+
+    The tolerance at each point is the larger of
+    1) the value of Stamnes' DISORT times ``1e-3`` for fluxes, or times ``1e-2`` for intensities and for
+    the tau-derivative of the net flux (as in the tests of Stamnes' DISORT);
+    2) ``min(1e-3, 1e-4 * S)``, where ``S`` is the largest absolute value of Stamnes' DISORT among the fluxes
+    (also for their tau-derivative), or among the intensities of that set.
+
+    Returns the dictionaries ``errors`` and ``tols`` of the absolute differences and the tolerances,
+    each output flattened over the compared points; the test passes if no error exceeds its tolerance.
     """
     groups = []  # Each with its S and {output: (relative tolerance, PythonicDISORT, Stamnes' DISORT)}
     utau = results["utau"]
@@ -953,9 +1003,11 @@ def _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu):
 
 
 def _compare_antiderivative(func, tau_arr):
-    """The integral of ``func`` over each layer (``tau_arr``: the optical depths of the layer bottoms) from its
-    antiderivative (``tau_derivative_order=-1``) against adaptive quadrature with relative accuracy ``1e-12``.
-    ``func`` takes ``tau`` and optionally ``tau_derivative_order``. Used in our PyTests.
+    """Compares the integral of ``func`` over each layer from its antiderivative (``tau_derivative_order=-1``)
+    against adaptive quadrature with relative accuracy ``1e-12``. Used in our PyTests.
+    ``func`` takes ``tau`` and optionally ``tau_derivative_order``.
+    ``tau_arr`` holds the optical depths of the layer bottoms.
+
     Returns the largest difference and the tolerance, ``1e-10`` times the largest integral;
     the test passes if the difference does not exceed the tolerance.
     """
@@ -968,9 +1020,10 @@ def _compare_antiderivative(func, tau_arr):
 
 
 def _compare_derivative(func, tau, h=1e-4):
-    """The derivative of ``func`` (``tau_derivative_order=1``) at ``tau`` against fourth-order central finite
-    differences with step ``1e-4`` (the middle row of ``generate_FD_mat``), which must not cross a layer boundary.
-    ``func`` takes ``tau`` and optionally ``tau_derivative_order``. Used in our PyTests.
+    """Compares the derivative of ``func`` (``tau_derivative_order=1``) at ``tau`` against fourth-order central
+    finite differences with step ``h``, which must not cross a layer boundary. Used in our PyTests.
+    ``func`` takes ``tau`` and optionally ``tau_derivative_order``.
+
     Returns the largest difference and the tolerance, ``1e-9`` times the largest derivative;
     the test passes if the difference does not exceed the tolerance.
     """
@@ -982,10 +1035,10 @@ def _compare_derivative(func, tau, h=1e-4):
 
 
 def _plot_intensity_against_mu(u_at_mu, tau, phi, umu, uu, title, mu0=None):
-    """The intensity at the optical depth ``tau`` against the polar angle, at each azimuthal angle of ``phi``,
-    from the intensity function ``u_at_mu`` of ``pydisort`` with ``interpolate_mu=True``, and that of
-    Stamnes' DISORT ``uu`` (axes: ``umu``, ``phi``) at the polar angles ``umu``, optionally marking 
-    the direct beam at ``-mu0``.
+    """Plots the intensity at the optical depth ``tau`` against ``mu``, at each azimuthal angle of ``phi``.
+    The lines are from ``u_at_mu``, the intensity function of ``pydisort`` with ``interpolate_mu=True``.
+    The markers are ``uu`` (axes: ``umu``, ``phi``), the intensity of Stamnes' DISORT at the cosines ``umu``.
+    The direct beam at ``-mu0`` is marked unless ``mu0`` is None.
     Used in our ``*_test`` Jupyter Notebooks.
     """
     import matplotlib.pyplot as plt  # matplotlib is a dependency of the notebooks only

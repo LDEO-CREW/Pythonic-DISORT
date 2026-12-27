@@ -25,6 +25,9 @@ rng = np.random.default_rng(0) # Seed the RNG
 mu_eval = np.repeat([-1, 1], 4) * rng.uniform(0.01, 1, 8)
 phi_eval = rng.uniform(0, 2 * pi, 4)
 tau_eval = np.concatenate([[0], tau_arr, rng.uniform(0, tau_arr[-1], 2)])
+# Antiderivatives are defined only up to a constant in each layer
+layer_tops = np.concatenate([[0], np.nextafter(tau_arr[:-1], np.inf)])  # Just inside each layer
+tau_top = layer_tops[np.searchsorted(tau_arr, tau_eval)]  # For the layer of each `tau_eval`
 
 
 def _pydisort(NT_cor, **kwargs):
@@ -50,6 +53,9 @@ def test_NT_at_quad_nodes():
     for tau_derivative_order in (0, -1, 1):
         ref = u_nodes(tau_eval, phi_eval, tau_derivative_order)
         res = u(mu_arr, tau_eval, phi_eval, tau_derivative_order)
+        if tau_derivative_order == -1:
+            ref = ref - u_nodes(tau_top, phi_eval, -1)
+            res = res - u(mu_arr, tau_top, phi_eval, -1)
         assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
 
 
@@ -77,6 +83,8 @@ def test_NT_Fourier_error():
                     f"Fourier error {Fourier_error:.6e}, relative change {Fourier_error_ref:.6e}"
                 )
                 assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-8 * Fourier_error_ref
+        u = _pydisort(True, NFourier=1, interpolate_mu=interpolate_mu)[-1]
+        assert np.isnan(u(*args, return_Fourier_error=True)[1])
 
 
 def test_NT_NFourier_single_scattering():
@@ -87,6 +95,7 @@ def test_NT_NFourier_single_scattering():
     print()
     for interpolate_mu in (False, True):
         args = (mu_eval, tau_eval, phi_eval) if interpolate_mu else (tau_eval, phi_eval)
+        args_top = (mu_eval, tau_top, phi_eval) if interpolate_mu else (tau_top, phi_eval)
         u = {
             NFourier: PythonicDISORT.pydisort(
                 tau_arr, 1e-3 * omega_arr,
@@ -103,12 +112,33 @@ def test_NT_NFourier_single_scattering():
         for NFourier in (NQuad // 2, 1):
             for tau_derivative_order in (0, -1, 1):
                 ref = u[NQuad](*args, tau_derivative_order)
-                diff = np.max(np.abs(u[NFourier](*args, tau_derivative_order) - ref))
+                res = u[NFourier](*args, tau_derivative_order)
+                if tau_derivative_order == -1:
+                    ref = ref - u[NQuad](*args_top, -1)
+                    res = res - u[NFourier](*args_top, -1)
+                diff = np.max(np.abs(res - ref))
                 print(
                     f"interpolate_mu={interpolate_mu}, NFourier={NFourier}, order {tau_derivative_order}: "
                     f"max diff {diff:.2e}, relative to max {diff / np.max(np.abs(ref)):.2e}"
                 )
                 assert diff <= 1e-3 * np.max(np.abs(ref))
+
+
+
+def test_NT_inapplicable():
+    """Without a beam, delta-M scaling, scattering or a truncated phase function,
+    `NT_cor=True` must warn and leave the intensity as it is."""
+    for omega_arr_case, Leg_coeffs_all_case, I0_case, f_arr_case in (
+        (omega_arr, Leg_coeffs_all, 0, f_arr),
+        (omega_arr, Leg_coeffs_all, I0, 0),
+        (0 * omega_arr, Leg_coeffs_all, I0, f_arr),
+        (omega_arr, Leg_coeffs_all[:, :NQuad], I0, f_arr),
+    ):
+        args = (tau_arr, omega_arr_case, Leg_coeffs_all_case, mu0, I0_case, phi0, NQuad)
+        ref = PythonicDISORT.pydisort(*args, b_neg=1, f_arr=f_arr_case)[4](tau_eval, phi_eval)
+        with pytest.warns(UserWarning, match="NT_cor"):
+            u = PythonicDISORT.pydisort(*args, b_neg=1, f_arr=f_arr_case, NT_cor=True)[4]
+        assert np.array_equal(u(tau_eval, phi_eval), ref)
 
 
 # ===== Identity tests =====

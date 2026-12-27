@@ -6,12 +6,12 @@ from PythonicDISORT.subroutines import _asso_leg_table_by_offset, _cached_asso_l
 
 def _solve_for_gen_and_part_sols(
     NFourier,                    # Number of intensity Fourier modes
-    scaled_omega_arr,            # Delta-scaled single-scattering albedos
     mu_arr_pos,                  # Upper hemisphere quadrature nodes (cosine polar angles)
     M_inv, W,                    # 1) 1 / `mu_arr_pos`; 2) quadrature weights for each hemisphere
     N, NQuad, NLeg,              # Number of 1) upper 2) both hemispheres quadrature nodes; 3) phase function Legendre coefficients 
     NLayers,                     # Number of layers
-    weighted_scaled_Leg_coeffs,  # Weighted and delta-scaled Legendre coefficients
+    omega_times_Leg_coeffs,      # Scattering kernel coefficients
+    Nm_scattered,                # Number of Fourier modes which each layer scatters
     mu0, I0_div_4pi,             # Primary properties of the direct beam
     there_is_beam_source,        # Is there a beam source?
     scaled_mu0_arr,              # Cosine of the direct beam in each delta-scaled layer
@@ -22,9 +22,11 @@ def _solve_for_gen_and_part_sols(
     Diagonalizes the coefficient matrix of the system of ordinary differential equations (ODEs) 
     for each Fourier mode and returns the eigenpairs which give the general solution up to unknown coefficients.
     Also solves for the direct-beam particular solution to each system of ODEs and returns its coefficient vector.
-    Returns `G_collect`, `K_collect`, `B_collect` (`None` without a beam source), `G_inv_mu_inv_0`
-    (`None` without an isotropic source), the associated Legendre table `asso_leg_table` and `omega_times_Leg`
-    with the (mode, layer) pairs of the no-scattering shortcut zeroed.
+    Returns `G_collect`, `K_collect`, `B_collect`, `G_inv_mu_inv_0`, `asso_leg_table` and `omega_times_Leg`,
+    which are described in the second table below. `B_collect` is `None` without a beam source and
+    `G_inv_mu_inv_0` is `None` without an isotropic source. The returned `omega_times_Leg` is zero for
+    the (mode, layer) pairs which take the no-scattering shortcut.
+
     This function is wrapped by the `_assemble_intensity_and_fluxes` function.
     It has many seemingly redundant arguments to maximize precomputation in the `pydisort` function.
     See the Jupyter Notebook, especially section 3, for documentation, explanation and derivation.
@@ -34,7 +36,6 @@ def _solve_for_gen_and_part_sols(
     |            Variable            |            Type / Shape            |
     | ------------------------------ | ---------------------------------- |
     | `NFourier`                     | scalar                             |
-    | `scaled_omega_arr`             | `NLayers`                          |
     | `mu_arr_pos`                   | `NQuad/2`                          |
     | `M_inv`                        | `NQuad/2`                          |
     | `W`                            | `NQuad/2`                          |
@@ -42,7 +43,8 @@ def _solve_for_gen_and_part_sols(
     | `NQuad`                        | scalar                             |
     | `NLeg`                         | scalar                             |
     | `NLayers`                      | scalar                             |
-    | `weighted_scaled_Leg_coeffs`   | `NLayers x NLeg`                   |
+    | `omega_times_Leg_coeffs`       | `NLayers x NLeg`                   |
+    | `Nm_scattered`                 | `NLayers`                          |
     | `mu0`                          | scalar                             |
     | `I0_div_4pi`                   | scalar                             |
     | `there_is_beam_source`         | boolean                            |
@@ -72,9 +74,7 @@ def _solve_for_gen_and_part_sols(
     # Initialization
     # --------------------------------------------------------------------------------------------------------------------------
     G_trivial = np.zeros((NQuad, NQuad))
-    stride = NQuad + 1
-    G_trivial.ravel()[N : N + N * stride : stride] = 1
-    G_trivial.ravel()[NQuad * N : NQuad * N + N * stride : stride] = 1
+    G_trivial[:N, N:] = G_trivial[N:, :N] = np.eye(N)
     
    # Flat (NFourier * NLayers, ...) storage so a single integer index list can address
    # every (m, l) pair across Fourier modes for the cross-mode batched `eig`.
@@ -117,8 +117,8 @@ def _solve_for_gen_and_part_sols(
     # their rows contribute nothing because the associated Legendre table vanishes there.
     ms = np.arange(NFourier)
     degrees = np.minimum(ms[:, None] + np.arange(NLeg)[None, :], NLeg - 1)                        # (NFourier, NLeg)
-    omega_times_Leg = ((scaled_omega_arr[:, None] / 2) * weighted_scaled_Leg_coeffs)[:, degrees]  # (NLayers, NFourier, NLeg)
-    no_shortcut = np.any(np.abs(omega_times_Leg) > 1e-8, axis=2).T.ravel()                        # (NFourier * NLayers,)
+    omega_times_Leg = omega_times_Leg_coeffs[:, degrees]                                          # (NLayers, NFourier, NLeg)
+    no_shortcut = (ms[:, None] < Nm_scattered[None, :]).ravel()                                   # (NFourier * NLayers,)
     no_shortcut_indices = np.flatnonzero(no_shortcut)
     shortcut_indices = np.flatnonzero(~no_shortcut)
     m_ns, l_ns = np.divmod(no_shortcut_indices, NLayers)
@@ -162,8 +162,8 @@ def _solve_for_gen_and_part_sols(
         K_squared_arr, eigenvecs_GmG_arr = np.linalg.eig(apb @ amb)
 
         # In theory K^2 is real and positive, but it may not be, e.g. for a truncated phase function that is not positive.
-        # so that the outputs are NaN instead of the solver crashing. We warn instead of raising an error as `pydisort`
-        # may be called an enormous number of times in long runs.
+        # We warn instead of raising an error as `pydisort` may be called an enormous number of times in long runs.
+        # The affected outputs become NaNs.
         # Note that Python prints each distinct warning only once per process by default.
         # In NumPy >= 2.5 `eig` always returns complex arrays, thus `np.iscomplexobj(K_squared_arr)` 
         # is ALWAYS true, in which case the imaginary part distinguishes.
