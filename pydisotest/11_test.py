@@ -10,6 +10,7 @@ from math import pi
 # ===== Consistency tests =====
 
 def test_11a():
+    """When a single-layer atmosphere is broken into multiple homogeneous layers is the solution the same?"""
     ######################################### PYDISORT ARGUMENTS #######################################
     tau_arr = np.arange(16) / 2 + 0.5
     NLayers = tau_arr.size
@@ -75,4 +76,3 @@ def test_11a():
         (u_16layers(tau_test_arr, phi_arr), u_1layer(tau_test_arr, phi_arr)),
     ):
         assert np.max(np.abs(ours - ref)) <= 1e-12 * np.max(np.abs(ref))
-    # --------------------------------------------------------------------------------------------------

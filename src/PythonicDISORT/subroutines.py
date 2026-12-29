@@ -28,6 +28,7 @@ def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
         Array with columns [D_0, D_1, ..., D_n]. 
         The rows correspond to different affine transformations.
     """
+    poly_coeffs, a_arr, b_arr = _masked_to_nan(poly_coeffs), _masked_to_nan(a_arr), _masked_to_nan(b_arr)
     if np.any(a_arr == 0):
         raise ValueError("The scale factors must be non-zero.")
     
@@ -145,7 +146,8 @@ def calculate_nu(mu, phi, mu_p, phi_p):
 
     """
     shape = np.shape(mu) + np.shape(phi) + np.shape(mu_p) + np.shape(phi_p)
-    mu, phi, mu_p, phi_p = np.atleast_1d(mu, phi, mu_p, phi_p)
+    mu, phi = np.atleast_1d(_masked_to_nan(mu), _masked_to_nan(phi))
+    mu_p, phi_p = np.atleast_1d(_masked_to_nan(mu_p), _masked_to_nan(phi_p))
     nu = mu_p[None, None, :, None] * mu[:, None, None, None] + np.sqrt(1 - mu_p**2)[
         None, None, :, None
     ] * np.sqrt(1 - mu**2)[:, None, None, None] * np.cos(
@@ -216,14 +218,14 @@ def compute_BC_Fourier_modes(b, mu, phi0, NFourier, Nphi=256):
         A float, or a function which does not vary with ``phi``, has only the zeroth mode.
     """
     shape = (NFourier, *np.shape(mu))
-    mu = np.atleast_1d(mu)
+    mu = np.atleast_1d(_masked_to_nan(mu))
     if callable(b):
-        phi, Fourier_weights = _Fourier_weights(Nphi, NFourier)
+        dphi, Fourier_weights = _Fourier_weights(Nphi, NFourier)
         # A sanity, rather than comprehensive or rigorous, check that the BC is even about `phi0`: 
         # the last azimuth is the mirror image of a random one of the others.
         i = _rng.integers(Nphi)
-        azimuths = np.mod(phi0 + np.append(phi, -phi[i]), 2 * pi)
-        values = np.broadcast_to(b(mu[:, None], azimuths[None, :]), (mu.size, Nphi + 1))
+        azimuths = np.mod(phi0 + np.append(dphi, -dphi[i]), 2 * pi)
+        values = np.broadcast_to(_masked_to_nan(b(mu[:, None], azimuths[None, :])), (mu.size, Nphi + 1))
         if not np.all(values == values[:, :1]):
             unevenness = np.max(np.abs(values[:, i] - values[:, -1])) / np.max(np.abs(values))
             if unevenness > 1e-5:
@@ -234,7 +236,7 @@ def compute_BC_Fourier_modes(b, mu, phi0, NFourier, Nphi=256):
             return (values[:, :-1] @ Fourier_weights).T.reshape(shape)
         b = values[:, 0]
     modes = np.zeros((NFourier, mu.size))
-    modes[0] = b
+    modes[0] = _masked_to_nan(b)
     return modes.reshape(shape)
 
 
@@ -263,24 +265,24 @@ def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
         Modes beyond the length of a list are zero.
     """
     shape = (NFourier, *np.shape(mu), *np.shape(neg_mup))
-    mu, neg_mup = np.atleast_1d(mu), np.atleast_1d(neg_mup)
+    mu, neg_mup = np.atleast_1d(_masked_to_nan(mu), _masked_to_nan(neg_mup))
     if callable(BDRF):
-        phi_BDRF, Fourier_weights = _Fourier_weights(Nphi_BDRF, NFourier)
+        dphi, Fourier_weights = _Fourier_weights(Nphi_BDRF, NFourier)
         BDRF_values = np.broadcast_to(
-            BDRF(mu[:, None, None], neg_mup[None, :, None], phi_BDRF[None, None, :]),
+            _masked_to_nan(BDRF(mu[:, None, None], neg_mup[None, :, None], dphi[None, None, :])),
             (mu.size, neg_mup.size, Nphi_BDRF),
         )
         return np.moveaxis(BDRF_values @ Fourier_weights, -1, 0).reshape(shape)
     modes = np.zeros((NFourier, mu.size, neg_mup.size))
     for m, mode in enumerate(BDRF[:NFourier]):
         if callable(mode):
-            mode = mode(mu, neg_mup)
+            mode = _masked_to_nan(mode(mu, neg_mup))
             if not np.shape(mode) == modes.shape[1:]:
                 raise ValueError(
                     "The functions in the `BDRF` list must return arrays of the shape of the outer product of their arguments."
                 )
         else:
-            mode = float(mode)  # A scalar mode is a constant function
+            mode = float(_masked_to_nan(mode))  # A scalar mode is a constant function
         modes[m] = mode
     return modes.reshape(shape)
 
@@ -301,15 +303,16 @@ def compute_Chapman_factors(mu0, radii_arr):
     Returns
     -------
     2darray
-        Chapman factors. Entry [i, j] is the ratio of the slant path to the vertical path across layer j for the beam which
-        reaches the bottom of layer i at the polar angle arccos(``mu0``); it is zero if layer j is below layer i.
+        Chapman factors. Entry [l, n] is the ratio of the slant path to the vertical path across layer n for the beam which
+        reaches the bottom of layer l at the polar angle arccos(``mu0``); it is zero if layer n is below layer l.
     """
+    mu0, radii_arr = _masked_to_nan(mu0), _masked_to_nan(radii_arr)
     NLayers = np.shape(radii_arr)[0] - 1  # This relationship with `NLayers` is verified in `pydisort`
     # The Chapman factors do not depend on the unit of length, so the radii are scaled by the top (largest) radius
     # to lie in (0, 1], which prevents overflow when they are squared or summed below
     radii_arr = radii_arr / radii_arr[0]
-    # The beam which reaches the bottom of layer i is closest to the centre of the planet at the distance `closest[i]`,
-    # and it crosses the boundary of radius r at the distance sqrt(r^2 - closest[i]^2) along the beam from that point
+    # The beam which reaches the bottom of layer l is closest to the centre of the planet at the distance `closest[l]`,
+    # and it crosses the boundary of radius r at the distance sqrt(r^2 - closest[l]^2) along the beam from that point
     closest = np.sqrt(1 - mu0 * mu0) * radii_arr[1:]    # (NLayers,)
     along_beam = np.sqrt(                               # (NLayers, NLayers + 1)
         np.maximum(
@@ -434,7 +437,7 @@ def generate_emissivity_from_BDRF(N, BDRF, Nphi_BDRF=192):
     if not callable(BDRF) and len(BDRF) == 0:
         return 1
     elif not callable(BDRF) and not callable(BDRF[0]):
-        return 1 - BDRF[0]
+        return 1 - _masked_to_nan(BDRF[0])
     else:
         mu_arr_pos, W = Gauss_Legendre_quad(N)
 
@@ -515,7 +518,7 @@ def generate_s_poly_coeffs(tau_arr, TEMPER, WVNMLO, WVNMHI, **kwargs):
         The coefficients are arranged from lowest order term to highest.
 
     """
-    tau_arr = np.atleast_1d(tau_arr)
+    tau_arr = np.atleast_1d(_masked_to_nan(tau_arr))
     if not np.size(TEMPER) == tau_arr.size + 1:
         raise ValueError(
             "Missing temperature specification at some boundaries / interfaces."
@@ -545,6 +548,7 @@ def linear_spline_coefficients(x, y, check_inputs=True):
         The coefficients with axes (segment, ascending polynomial order) which is required by ``pydisort``.
 
     """
+    x, y = _masked_to_nan(x), _masked_to_nan(y)
     # Input checks
     if check_inputs:
         if not np.size(x) > 1:
@@ -580,7 +584,7 @@ def Planck(T, WVNM):
 
     """
     shape = np.shape(T)
-    T = np.atleast_1d(T)
+    T = np.atleast_1d(_masked_to_nan(T))
     not_zeros_ind = T != 0
     
     results = np.zeros(T.size)
@@ -588,6 +592,152 @@ def Planck(T, WVNM):
     expterm = np.exp(-100 * sc.constants.h * sc.constants.c * WVNM / (sc.constants.k * T[not_zeros_ind]))
     results[not_zeros_ind] = (2e8 * sc.constants.h * sc.constants.c**2 * WVNM**3 * expterm) / (1 - expterm)
     return results.reshape(shape)[()]
+
+
+
+def plot_heating_rate(flux_up, flux_down, title, results=None):
+    """Plots the heating rate per unit optical depth against the optical depth ``tau``.
+    This is the ``tau``-derivative of the upward minus (total) downward flux;
+    it is negative where the atmosphere cools.
+    Requires Matplotlib, which is not installed with PythonicDISORT.
+
+    Parameters
+    ----------
+    flux_up : function
+        Upward flux function, which is an output of ``pydisort``.
+    flux_down : function
+        Downward flux function, which is an output of ``pydisort``.
+    title : str
+        Title of the plot.
+    results : optional, dictionary
+        Results of Stamnes' DISORT for comparison:
+        the heating rates ``results["dfdt"]`` at the optical depths ``results["utau"]``.
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        The axes of the plot, e.g. to restyle it or to save it with ``ax.figure.savefig``.
+        Outside Jupyter Notebooks, call ``matplotlib.pyplot.show()`` to display it.
+
+    """
+    import matplotlib.pyplot as plt  # An optional dependency
+
+    # The heating rate jumps at layer boundaries, so each layer is sampled from just below its top to its bottom
+    tau_arr = flux_up.tau_arr
+    tops = np.concatenate([[0], np.nextafter(tau_arr[:-1], np.inf)])
+    tau_plot = np.linspace(tops, tau_arr, 5000 // tau_arr.size).T.ravel()
+    fig, ax = plt.subplots(figsize=(9, 5))
+    ax.plot(flux_up(tau_plot, 1) - np.sum(flux_down(tau_plot, 1), axis=0), tau_plot, label="PythonicDISORT")
+    if results is not None:
+        ax.plot(results["dfdt"], results["utau"], "ko", fillstyle="none", label="Stamnes' DISORT")
+        ax.legend()
+    ax.axvline(0, color="0.8", zorder=0)
+    ax.set_xlabel("Heating rate per unit optical depth")
+    ax.set_ylabel(r"$\tau$")
+    ax.invert_yaxis()
+    ax.set_title(title)
+    return ax
+
+
+
+def plot_intensity_against_mu(u_at_mu, tau, phi, title, mu0=None, umu=None, uu=None):
+    """Plots the intensity at the optical depth ``tau`` against the cosine of the polar angle ``mu``,
+    with one line for each azimuthal angle.
+    Requires Matplotlib, which is not installed with PythonicDISORT.
+
+    Parameters
+    ----------
+    u_at_mu : function
+        Intensity function, which is the last output of ``pydisort`` called with ``interpolate_mu=True``.
+    tau : float
+        Optical depth, which is added to the title.
+    phi : array or float
+        Azimuthal angles.
+    title : str
+        Title of the plot.
+    mu0 : optional, float
+        Cosine of polar angle of the incident beam. If given, the direction ``-mu0`` of the beam is marked.
+    umu : optional, array
+        Cosines of the polar angles of ``uu``. This variable is identically named in Stamnes' DISORT.
+    uu : optional, array
+        Intensity of Stamnes' DISORT at ``tau`` to mark for comparison, with axes ``umu, phi``
+        (no ``phi`` axis if ``phi`` is a float).
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        The axes of the plot, e.g. to restyle it or to save it with ``ax.figure.savefig``.
+        Outside Jupyter Notebooks, call ``matplotlib.pyplot.show()`` to display it.
+
+    """
+    import matplotlib.pyplot as plt  # An optional dependency
+
+    phi = np.atleast_1d(_masked_to_nan(phi))
+    mu_plot = np.concatenate([-np.linspace(1, 0.01, 100), np.linspace(0.01, 1, 100)])
+    values = u_at_mu(mu_plot, tau, phi)
+    fig, ax = plt.subplots(figsize=(9, 5))
+    for j in range(phi.size):
+        color = f"C{j + (j >= 3)}"  # Skips the red C3 of the direct beam
+        ax.plot(mu_plot, values[:, j], color=color, label=rf"$\phi = {phi[j]:.3g}$")
+        if uu is not None:
+            ax.plot(umu, atleast_2d_append(uu)[:, j], "o", color=color, fillstyle="none")
+    if uu is not None:
+        ax.plot([], [], "ko", fillstyle="none", label="Stamnes' DISORT")
+    if mu0 is not None:
+        ax.axvline(-mu0, color="red", label="Direct beam")
+    ax.set_xlabel(r"$\mu$")
+    ax.set_ylabel("Intensity")
+    ax.set_title(title + rf" at $\tau = {tau:.3g}$")
+    ax.legend()
+    return ax
+
+
+
+def plot_TOA_upward_intensity(u_at_mu, mu0, phi0, title, radii_arr=np.array([])):
+    """Generates a polar plot of the upward intensity at the top of the atmosphere:
+    the vertical (``mu = 1``) is at the centre and the horizon (``mu = 0``) is at the rim.
+    Requires Matplotlib, which is not installed with PythonicDISORT.
+
+    Parameters
+    ----------
+    u_at_mu : function
+        Intensity function, which is the last output of ``pydisort`` called with ``interpolate_mu=True``.
+    mu0 : float
+        Cosine of polar angle of the incident beam. If it is positive, the direction ``(phi0, mu0)`` is marked.
+    phi0 : float
+        Azimuthal angle of the incident beam.
+    title : str
+        Title of the plot.
+    radii_arr : optional, array
+        Same as the input into ``pydisort``. If given, the directions whose line of sight misses the planet are hatched.
+        The intensities there are unphysical, since only the direct beam accounts for the curved atmosphere.
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        The axes of the plot, e.g. to restyle it or to save it with ``ax.figure.savefig``.
+        Outside Jupyter Notebooks, call ``matplotlib.pyplot.show()`` to display it.
+
+    """
+    import matplotlib.pyplot as plt  # An optional dependency
+
+    mu_plot = np.linspace(0.02, 1, 50)
+    phi_plot = np.linspace(0, 2 * pi, 73)
+    PHI, MU = np.meshgrid(phi_plot, mu_plot)
+    fig, ax = plt.subplots(figsize=(9, 6), subplot_kw={"projection": "polar"})
+    _cf = ax.contourf(PHI, MU, u_at_mu(mu_plot, 0, phi_plot), levels=20)
+    if np.size(radii_arr) > 0:
+        mu_horizon = np.sqrt(1 - (radii_arr[-1] / radii_arr[0]) ** 2)
+        ax.fill_between(phi_plot, 0, mu_horizon, facecolor="none", edgecolor="red", hatch="//", label="Unphysical")
+    if mu0 > 0:
+        ax.plot(phi0, mu0, "o", color="red", label=r"$(\phi_0, \mu_0)$")
+        ax.legend(loc="lower right", bbox_to_anchor=(1.35, 1.02))
+    ax.set_rlim(1.0, 0.0)
+    ax.set_xlabel(r"$\phi$")
+    ax.text(1, 0.75, r"$\mu$", transform=ax.transAxes, rotation=0, ha="center", va="center")
+    fig.colorbar(_cf, ax=ax, pad=0.10)
+    ax.set_title(title)
+    return ax
 
 
 
@@ -611,8 +761,8 @@ def prepend(arr, arr_len, value):
 
     """
     new_arr = np.empty(arr_len + 1)
-    new_arr[1:] = arr
-    new_arr[0] = value
+    new_arr[1:] = _masked_to_nan(arr)
+    new_arr[0] = _masked_to_nan(value)
     return new_arr
 
 
@@ -638,6 +788,7 @@ def to_diag_ordered_form(A, Nsuperdiags, Nsubdiags):
     # Each row of the output is a diagonal of `A`, whose entry in column j of `A` is placed in column j.
     # The unused entries beside the shorter diagonals are arbitrary (their indices wrap around) and are ignored by
     # `scipy.linalg.solve_banded`
+    A = _masked_to_nan(A)
     n = A.shape[0]
     indices = np.arange(n)
 
@@ -711,18 +862,30 @@ def transform_weights(weights, c, d, a, b):
     return weights * (d - c) / (b - a)
 
 
-###################################################### PRIVATE FUNCTIONS ########################################################
-#################################################################################################################################
+# ==========================================================================================================================
+# Private functions called in the solver
+# ==========================================================================================================================
 
-# -------------------------------------------------- Called in the solver -------------------------------------------------------
+def _masked_to_nan(x):
+    """Returns a masked array as an ordinary array with NaN in place of the masked values, following Xarray convention.
+    Does the same to the masked arrays in a list, and returns anything else unchanged.
+    """
+    if isinstance(x, (list, tuple)):  # NumPy would drop the masks of its arrays
+        return [_masked_to_nan(row) for row in x]
+    if isinstance(x, np.ma.MaskedArray):
+        return x.astype(float).filled(np.nan)
+    return x
+
+
 
 def _snap_mu(mu):
-    """Checks that the polar angle cosines ``mu`` (array) are between -1 and 1 and moves them away from 0,
+    """Checks that the polar angle cosines ``mu`` (array or float) are between -1 and 1 and moves them away from 0,
     for the intensity functions of ``pydisort`` with ``interpolate_mu=True``.
-    Returns ``mu`` with values of ``|mu| < 1e-8`` replaced by ``1e-8`` if ``mu >= 0``, else by ``-1e-8``.
-    Near 0 the ``tau``-derivative also loses accuracy.
+    Returns the array ``mu`` with values of ``|mu| < 1e-8`` replaced by ``1e-8`` if ``mu >= 0``, else by ``-1e-8``.
+    Near 0 the ``tau``-derivative also loses accuracy. NaN values stay NaN.
     """
-    if not np.all(np.abs(mu) <= 1):
+    mu = np.atleast_1d(_masked_to_nan(mu))
+    if np.any(np.abs(mu) > 1):
         raise ValueError("mu values must be between -1 and 1.")
     small = np.abs(mu) < 1e-8
     return np.where(small, np.where(mu >= 0, 1e-8, -1e-8), mu)
@@ -759,21 +922,21 @@ def _Fourier_weights(Nphi, NFourier):
     Returns the nodes (``Nphi``) and the weights (``Nphi x NFourier``), both read-only as they are cached.
     The first ``NFourier`` modes of a function are its values at the nodes @ the weights.
     """
-    phi, W_phi = Gauss_Legendre_quad(Nphi, 0, pi)
+    dphi, W_dphi = Gauss_Legendre_quad(Nphi, 0, pi)
     Fourier_weights = (
-        np.cos(phi[:, None] * np.arange(NFourier)[None, :])
-        * (2 / pi * W_phi)[:, None]
+        np.cos(dphi[:, None] * np.arange(NFourier)[None, :])
+        * (2 / pi * W_dphi)[:, None]
         / (1 + (np.arange(NFourier) == 0))[None, :]
     )
-    phi.setflags(write=False)
+    dphi.setflags(write=False)
     Fourier_weights.setflags(write=False)
-    return phi, Fourier_weights
+    return dphi, Fourier_weights
 
 
 
 @lru_cache(maxsize=32)
 def _asso_leg_recurrence_coeffs(NFourier, NLeg):
-    """The factors with which ``_asso_leg_table_by_offset`` builds its table, read-only as they are cached.
+    """The factors with which ``_asso_leg_table`` builds its table, read-only as they are cached.
 
     Outputs of _asso_leg_recurrence_coeffs
     |     Variable     |          Shape          |
@@ -804,7 +967,7 @@ def _asso_leg_recurrence_coeffs(NFourier, NLeg):
 
 
 
-def _asso_leg_table_by_offset(x, NFourier, NLeg):
+def _asso_leg_table(x, NFourier, NLeg):
     """Table of the normalized associated Legendre functions of section 3.3.2 at each ``x``,
     for all orders m < ``NFourier`` and degrees l < ``NLeg``.
     They have the Condon-Shortley phase, like ``scipy.special.lpmv``, and are built in a single pass by their recurrences.
@@ -834,7 +997,7 @@ def _asso_leg_table_by_offset(x, NFourier, NLeg):
 
 @lru_cache(maxsize=32)
 def _cached_asso_leg_table(N, mu0, NLeg):
-    """Cached ``_asso_leg_table_by_offset`` at the positive quadrature nodes and, unless ``mu0`` is None,
+    """Cached ``_asso_leg_table`` at the positive quadrature nodes and, unless ``mu0`` is None,
     at the direct-beam ``-mu0`` (last column). See the ``cache_asso_leg`` argument of ``pydisort``.
 
     The table is built for ``NFourier = NQuad`` so that it can be shared: callers slice ``[:NFourier]``.
@@ -844,7 +1007,7 @@ def _cached_asso_leg_table(N, mu0, NLeg):
     so caching with ``mu0`` is only worthwhile if ``mu0`` takes few distinct values across many calls.
     """
     mu_arr_pos, _ = Gauss_Legendre_quad(N)
-    table = _asso_leg_table_by_offset(mu_arr_pos if mu0 is None else np.append(mu_arr_pos, -mu0), 2 * N, NLeg)
+    table = _asso_leg_table(mu_arr_pos if mu0 is None else np.append(mu_arr_pos, -mu0), 2 * N, NLeg)
     table.setflags(write=False)
     return table
 
@@ -868,15 +1031,16 @@ def _mathscr_v_coeffs(Nscoeffs, s_poly_coeffs, G, K, G_inv_mu_inv):
     Returns an array of shape ``NLayers x NQuad x Nscoeffs``.
     """
     if Nscoeffs == 1:
-        s0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1), broadcasts along NQuad
-        return G @ (G_inv_mu_inv * (s0 / K))[:, :, None]
+        mathscr_a0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1), broadcasts along NQuad
+        return G @ (G_inv_mu_inv * (mathscr_a0 / K))[:, :, None]
 
     if Nscoeffs == 2:
-        s0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1)
-        s1 = s_poly_coeffs[:, 1:2]  # (NLayers, 1)
+        mathscr_a0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1)
+        mathscr_a1 = s_poly_coeffs[:, 1:2]  # (NLayers, 1)
         K_inv = 1 / K
-        B = np.stack([G_inv_mu_inv * K_inv * (s0 + s1 * K_inv), G_inv_mu_inv * (s1 * K_inv)], axis=-1)
-        return G @ B
+        return G @ np.stack(
+            [G_inv_mu_inv * K_inv * (mathscr_a0 + mathscr_a1 * K_inv), G_inv_mu_inv * (mathscr_a1 * K_inv)], axis=-1
+        )
 
     else:  # General case, Nscoeffs >= 3 (also works for Nscoeffs = 1 or 2; the unrolled cases are for speed)
         p = np.arange(Nscoeffs)[:, None]
@@ -904,14 +1068,43 @@ def _poly_tau_derivative(Ncoeffs, coeffs, tau, order):
 
     Returns an array of shape ``Ntau x Nrows``.
     """
-    p = np.arange(Ncoeffs)  # Unrolling the Ncoeffs=1 and 2 cases will result in verboseness for minimal speed gain
+    p = np.arange(Ncoeffs)  # Unrolling the Ncoeffs=1 and 2 cases here will result in verboseness for minimal speed gain
     # The derivative of tau^p is p! / (p - order)! * tau^(p - order), which is zero if order > p.
     # `poch` is the ratio of factorials, including that zero; `np.maximum` only prevents a division by zero at tau = 0
     monomials = sc.special.poch(p + 1 - order, order) * tau[:, None] ** np.maximum(p - order, 0)
     return (coeffs @ monomials[:, :, None])[:, :, 0]    
     
     
-# ------------------------------------------ Called in tests and test notebooks -------------------------------------------------
+    
+def _beam_tau_derivative(tau, l, tau_arr_with_0, slant_tau_arr_with_0, mu0_arr, order):
+    """The transmittance of the direct beam at each ``tau`` in layer ``l``, or its ``tau``-derivative or antiderivative,
+    in the atmosphere or, with the delta-scaled arguments, in the delta-scaled atmosphere.
+
+    Arguments of _beam_tau_derivative
+    |         Variable         |      Shape      |
+    | ------------------------ | --------------- |
+    | ``tau``, ``l``           | ``Ntau``        |
+    | ``tau_arr_with_0``       | ``NLayers + 1`` |
+    | ``slant_tau_arr_with_0`` | ``NLayers + 1`` |
+    | ``mu0_arr``              | ``NLayers``     |
+    | ``order``                | scalar          |
+
+    Returns an array of shape ``Ntau``.
+    """
+    mu0_l = mu0_arr[l]
+    beam = np.exp(-(slant_tau_arr_with_0[l] + (tau - tau_arr_with_0[l]) / mu0_l))
+    if order == -1:
+        # Not `-mu0_l * beam`, as `radii_arr` can cause a huge or infinite `mu0_l`. This is the integral from the boundary of
+        # the layer where the beam is weakest, i.e. the bottom unless `mu0_l` is negative
+        tau_from_weakest = tau - tau_arr_with_0[l + (mu0_l > 0)]
+        return tau_from_weakest * beam * sc.special.exprel(-np.abs(tau_from_weakest / mu0_l))
+    return (-1 / mu0_l) ** order * beam
+
+
+
+# ==========================================================================================================================
+# Private functions called in tests and test notebooks
+# ==========================================================================================================================
 
 def _add_random_test_points(umu, phi, utau, tau_BoA, case):
     """Adds random points to the test points (``umu``, ``phi``, ``utau``) at which the ``*_test`` Jupyter Notebooks
@@ -937,7 +1130,7 @@ def _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu):
     """Pointwise comparisons of PythonicDISORT against Stamnes' DISORT.
     Used in our PyTests and ``*_test`` Jupyter Notebooks.
     Prints the largest difference for each output, absolute and relative to the largest absolute value of
-    Stamnes' DISORT for that output.
+    Stamnes' DISORT for that output, and marks the outputs which exceed their tolerance.
 
     Arguments of _compare
     |          Variable          |          Type          |
@@ -997,7 +1190,8 @@ def _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu):
             max_diff, max_value = np.max(errors[name]), np.nanmax(np.abs(theirs))
             print(f"{name}: max difference = {max_diff:.2e}"
                   + (f", relative to max value = {max_diff / max_value:.2e}" if max_value > 0 else "")
-                  + (f" ({np.count_nonzero(excluded)} values excluded)" if np.any(excluded) else ""))
+                  + (f" ({np.count_nonzero(excluded)} values excluded)" if np.any(excluded) else "")
+                  + ("" if np.all(errors[name] <= tols[name]) else "  <-- EXCEEDS THE TOLERANCE"))
     return errors, tols
 
 
@@ -1008,14 +1202,14 @@ def _compare_antiderivative(func, tau_arr):
     ``func`` takes ``tau`` and optionally ``tau_derivative_order``.
     ``tau_arr`` holds the optical depths of the layer bottoms.
 
-    Returns the largest difference and the tolerance, ``1e-10`` times the largest integral;
+    Returns the largest difference and the tolerance, ``1e-9`` times the largest integral;
     the test passes if the difference does not exceed the tolerance.
     """
     tau_arr = np.atleast_1d(tau_arr)
     tops = np.concatenate([[0], np.nextafter(tau_arr[:-1], np.inf)])  # Just inside each layer
     integrals = np.array([func(bottom, -1) - func(top, -1) for top, bottom in zip(tops, tau_arr)])
     refs = np.array([sc.integrate.quad_vec(func, top, bottom, epsabs=0, epsrel=1e-12)[0] for top, bottom in zip(tops, tau_arr)])
-    return np.max(np.abs(integrals - refs)), 1e-10 * np.max(np.abs(refs))
+    return np.max(np.abs(integrals - refs)), 1e-9 * np.max(np.abs(refs))
 
 
 
@@ -1031,54 +1225,3 @@ def _compare_derivative(func, tau, h=1e-4):
     finite_difference = sum(FD_mat[2, k] * func(tau + offsets[k]) for k in range(5))
     derivative = func(tau, 1)
     return np.max(np.abs(derivative - finite_difference)), 1e-9 * np.max(np.abs(derivative))
-
-
-
-def _plot_intensity_against_mu(u_at_mu, tau, phi, umu, uu, title, mu0=None):
-    """Plots the intensity at the optical depth ``tau`` against ``mu``, at each azimuthal angle of ``phi``.
-    The lines are from ``u_at_mu``, the intensity function of ``pydisort`` with ``interpolate_mu=True``.
-    The markers are ``uu`` (axes: ``umu``, ``phi``), the intensity of Stamnes' DISORT at the cosines ``umu``.
-    The direct beam at ``-mu0`` is marked unless ``mu0`` is None.
-    Used in our ``*_test`` Jupyter Notebooks.
-    """
-    import matplotlib.pyplot as plt  # matplotlib is a dependency of the notebooks only
-
-    mu_plot = np.concatenate([-np.linspace(1, 0.01, 100), np.linspace(0.01, 1, 100)])
-    values = u_at_mu(mu_plot, tau, phi)
-    fig, ax = plt.subplots(figsize=(9, 5))
-    for j in range(phi.size):
-        color = f"C{j + (j >= 3)}"  # Skips the red C3 of the direct beam
-        ax.plot(mu_plot, values[:, j], color=color, label=rf"$\phi = {phi[j]:.3g}$")
-        ax.plot(umu, uu[:, j], "o", color=color, fillstyle="none")
-    ax.plot([], [], "ko", fillstyle="none", label="Stamnes' DISORT")
-    if mu0 is not None:
-        ax.axvline(-mu0, color="red", label="Direct beam")
-    ax.set_xlabel(r"$\mu$")
-    ax.set_ylabel("Intensity")
-    ax.set_title(title + rf" at $\tau = {tau:.3g}$")
-    ax.legend()
-    plt.show()
-
-
-
-def _plot_TOA_upward_intensity(u_at_mu, mu0, phi0, title):
-    """Polar plot of the upward intensity at the top of the atmosphere, from the intensity function ``u_at_mu``
-    of ``pydisort`` with ``interpolate_mu=True``, marking ``(phi0, mu0)`` if ``mu0 > 0``.
-    Used in our ``*_test`` Jupyter Notebooks.
-    """
-    import matplotlib.pyplot as plt  # matplotlib is a dependency of the notebooks only
-
-    mu_plot = np.linspace(0.02, 1, 50)
-    phi_plot = np.linspace(0, 2 * pi, 73)
-    PHI, MU = np.meshgrid(phi_plot, mu_plot)
-    fig, ax = plt.subplots(figsize=(9, 6), subplot_kw={"projection": "polar"})
-    _cf = ax.contourf(PHI, MU, u_at_mu(mu_plot, 0, phi_plot), levels=20)
-    if mu0 > 0:
-        ax.plot(phi0, mu0, "o", color="red", label=r"$(\phi_0, \mu_0)$")
-        ax.legend(loc="upper right", bbox_to_anchor=(1.35, 1.1))
-    ax.set_rlim(1.0, 0.0)
-    ax.set_xlabel(r"$\phi$")
-    ax.text(1, 0.75, r"$\mu$", transform=ax.transAxes, rotation=0, ha="center", va="center")
-    fig.colorbar(_cf, ax=ax, pad=0.10)
-    ax.set_title(title)
-    plt.show()

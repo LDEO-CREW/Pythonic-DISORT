@@ -68,7 +68,42 @@ cd pydisotest
 pytest
 ```
 
-Some of the deeper verification work (notably the later parts of the big documentation notebook) compares against a **wrapped Fortran DISORT** or equivalent. If you don’t have that locally, you can still run most tests and contribute meaningfully — just call it out in your PR.
+Some of the deeper verification work (notably the later parts of the big documentation notebook) compares against a **wrapped Fortran DISORT** or equivalent. If you don’t have that locally, you can still run every PyTest and contribute meaningfully — just call it out in your PR.
+
+### When a test fails
+
+The comparisons with Stamnes' DISORT (`1_test.py` to `9_test.py`, `15_test.py` and the first test of `IotS_test.py` and `PS_test.py`) use many parts of the code at once, so look at the other tests first, in this order:
+
+| Tests | What they check |
+| --- | --- |
+| `subroutines_test.py` | The quadratures, and the functions for users which the solver does not need |
+| `solver_test.py`, `11_test.py` | The intensity solves the radiative transfer equation with its boundary conditions, and the fluxes are its integrals; one layer is the same as many identical ones |
+| `IotS_test.py` | The intensity at arbitrary polar angles (`interpolate_mu=True`) |
+| `NT_test.py` | The NT corrections |
+| `D_test.py`, `I_test.py` | The tau-derivatives and antiderivatives |
+| `Fourier_test.py` | Which Fourier modes are solved for, and the Fourier error |
+| `input_test.py` | The arguments: invalid and missing ones, floats and arrays, units, options for speed |
+
+The test ID names the source, layer or feature, the message lists the difference of each output, and the docstring says where in the code to look. What passes tells as much as what fails: if most test IDs fail, look for what they share. A warning from PythonicDISORT which a test does not expect is a failure too (see `pyproject.toml`).
+
+### Writing tests
+
+- Compare against something which does not share code with what is tested, best the equation or integral which defines the result.
+- Name each difference and pass them to `assert_small` of `shared_setup.py`. The largest may be `1e-12` times the largest value, or `1e-9` if tau-derivatives or integrals are compared. Justify any other tolerance in the docstring.
+- Prefer a new case of an existing test to a new test. The suite must stay small enough to be understood.
+- Plant the mistake which the test should catch, and check that the test fails and that its docstring leads to the mistake.
+- Tests which a notebook documents are also demonstrations, so these rules do not apply to them.
+
+Docstrings have this form, without the parts which the name of the test already tells:
+
+```python
+"""<What must hold, as a question which a passing test answers with yes?> <Context, if needed.>
+
+Compared against: <what>.
+Catches: <mistakes of past versions>.
+If it fails: <where to look>.
+"""
+```
 
 ## Reporting bugs
 

@@ -105,22 +105,22 @@ I0 = 1
 phi0 = 0
 
 
-# The BDRFs of `BDREF.f` times pi, as functions of the cosines of the reflected (`mu`) and incident (`mup`) directions
+# The BDRFs of `BDREF.f` times pi, as functions of the cosines of the reflected (`mu`) and incident (`neg_mup`) directions
 # and of the relative azimuth `dphi`
-def Hapke(mu, mup, dphi, B0, HH, W):
-    cos_alpha = (mu * mup - np.sqrt(1 - mu**2) * np.sqrt(1 - mup**2) * np.cos(dphi)).clip(min=-1, max=1)
+def Hapke(mu, neg_mup, dphi, B0, HH, W):
+    cos_alpha = (mu * neg_mup - np.sqrt(1 - mu**2) * np.sqrt(1 - neg_mup**2) * np.cos(dphi)).clip(min=-1, max=1)
     P = 1 + cos_alpha / 2
     B = B0 * HH / (HH + np.tan(np.arccos(cos_alpha) / 2))
     gamma = np.sqrt(1 - W)
-    H0 = (1 + 2 * mup) / (1 + 2 * mup * gamma)
+    H0 = (1 + 2 * neg_mup) / (1 + 2 * neg_mup * gamma)
     H = (1 + 2 * mu) / (1 + 2 * mu * gamma)
-    return W / 4 / (mu + mup) * ((1 + B) * P + H0 * H - 1)
+    return W / 4 / (mu + neg_mup) * ((1 + B) * P + H0 * H - 1)
 
 
-def Cox_Munk(mu, mup, dphi, wind_speed, refrac_index):
+def Cox_Munk(mu, neg_mup, dphi, wind_speed, refrac_index):
     """With shadowing."""
-    cos_theta = (-mup * mu + np.sqrt(1 - mup**2) * np.sqrt(1 - mu**2) * np.cos(dphi)).clip(min=-1, max=1)
-    mu_n_sq = (mup + mu) ** 2 / (2 * (1 - cos_theta))
+    cos_theta = (-neg_mup * mu + np.sqrt(1 - neg_mup**2) * np.sqrt(1 - mu**2) * np.cos(dphi)).clip(min=-1, max=1)
+    mu_n_sq = (neg_mup + mu) ** 2 / (2 * (1 - cos_theta))
     sigma_sq = 0.003 + 0.00512 * wind_speed  # Cox-Munk slope distribution
     p = np.exp(-(1 - mu_n_sq) / (sigma_sq * mu_n_sq)) / (pi * sigma_sq)
     cos_li = np.sqrt((1 - cos_theta) / 2)  # Fresnel reflectance
@@ -134,39 +134,41 @@ def Cox_Munk(mu, mup, dphi, wind_speed, refrac_index):
             cot = c / np.sqrt(1 - c**2)
         return (np.sqrt(sigma_sq / pi) / cot * np.exp(-cot**2 / sigma_sq) - sc.special.erfc(cot / np.sqrt(sigma_sq))) / 2
 
-    shadow = 1 / (shadow_eta(mup) + shadow_eta(mu) + 1)
-    return pi * p * (r_s**2 + r_p**2) / 2 / (4 * mup * mu * mu_n_sq**2) * shadow
+    shadow = 1 / (shadow_eta(neg_mup) + shadow_eta(mu) + 1)
+    return pi * p * (r_s**2 + r_p**2) / 2 / (4 * neg_mup * mu * mu_n_sq**2) * shadow
 
 
-def RPV(mu, mup, dphi, rho0, kappa, g, h0):
-    sin_i, sin_r = np.sqrt(1 - mup**2), np.sqrt(1 - mu**2)
-    tan_i, tan_r = sin_i / mup, sin_r / mu
-    cos_alpha = mup * mu - sin_i * sin_r * np.cos(dphi)
+def RPV(mu, neg_mup, dphi, rho0, kappa, g, h0):
+    sin_i, sin_r = np.sqrt(1 - neg_mup**2), np.sqrt(1 - mu**2)
+    tan_i, tan_r = sin_i / neg_mup, sin_r / mu
+    cos_alpha = neg_mup * mu - sin_i * sin_r * np.cos(dphi)
     G = np.sqrt(tan_i**2 + tan_r**2 + 2 * tan_i * tan_r * np.cos(dphi))  # Hot spot
     F = (1 - g**2) / (1 + g**2 + 2 * g * cos_alpha) ** 1.5  # Henyey-Greenstein phase function
-    return pi * rho0 * (mup * mu * (mup + mu)) ** (kappa - 1) * F * (1 + (1 - h0) / (1 + G))
+    return pi * rho0 * (neg_mup * mu * (neg_mup + mu)) ** (kappa - 1) * F * (1 + (1 - h0) / (1 + G))
 
 
-def Ross_Li(mu, mup, dphi, k_iso, k_vol, k_geo):
+def Ross_Li(mu, neg_mup, dphi, k_iso, k_vol, k_geo):
     alpha0 = 1.5 * pi / 180
-    sin_i, sin_r = np.sqrt(1 - mup**2), np.sqrt(1 - mu**2)
-    tan_i, tan_r = sin_i / mup, sin_r / mu
-    cos_alpha = mup * mu - sin_i * sin_r * np.cos(dphi)
+    sin_i, sin_r = np.sqrt(1 - neg_mup**2), np.sqrt(1 - mu**2)
+    tan_i, tan_r = sin_i / neg_mup, sin_r / mu
+    cos_alpha = neg_mup * mu - sin_i * sin_r * np.cos(dphi)
     alpha = np.arccos(cos_alpha.clip(min=-1, max=1))
     # The Ross-thick kernel
-    f_vol = 4 / (3 * pi) / (mup + mu) * ((pi / 2 - alpha) * cos_alpha + np.sin(alpha)) * (1 + 1 / (1 + alpha / alpha0)) - 1 / 3
+    f_vol = 4 / (3 * pi) / (neg_mup + mu) * ((pi / 2 - alpha) * cos_alpha + np.sin(alpha)) * (1 + 1 / (1 + alpha / alpha0)) - 1 / 3
     # The Li-sparse kernel, whose ratios of height to width and of width to radius are 2 and 1
-    cos_t = 2 * mup * mu / (mup + mu) * np.sqrt(tan_i**2 + tan_r**2 + 2 * tan_i * tan_r * np.cos(dphi) + (tan_i * tan_r * np.sin(dphi)) ** 2)
+    cos_t = 2 * neg_mup * mu / (neg_mup + mu) * np.sqrt(tan_i**2 + tan_r**2 + 2 * tan_i * tan_r * np.cos(dphi) + (tan_i * tan_r * np.sin(dphi)) ** 2)
     t = np.where(np.abs(cos_t) <= 1, np.arccos(cos_t.clip(min=-1, max=1)), 0)
-    f_geo = (mup + mu) / (pi * mup * mu) * (t - np.sin(t) * np.cos(t) - pi) + (1 + mup * mu - sin_i * sin_r * np.cos(dphi)) / (2 * mup * mu)
+    f_geo = (neg_mup + mu) / (pi * neg_mup * mu) * (t - np.sin(t) * np.cos(t) - pi) + (
+        1 + neg_mup * mu - sin_i * sin_r * np.cos(dphi)
+    ) / (2 * neg_mup * mu)
     return pi * np.maximum(k_iso + k_geo * f_geo + k_vol * f_vol, 0)
 
 
 cases = {  # The BDRF of each case, with the parameters of `disotest.f90`
-    "15a": lambda mu, mup, dphi: Hapke(mu, mup, dphi, B0=1, HH=0.06, W=0.6),
-    "15b": lambda mu, mup, dphi: Cox_Munk(mu, mup, dphi, wind_speed=12, refrac_index=1.34),
-    "15c": lambda mu, mup, dphi: RPV(mu, mup, dphi, rho0=0.027, kappa=0.647, g=-0.169, h0=0.1),
-    "15d": lambda mu, mup, dphi: Ross_Li(mu, mup, dphi, k_iso=0.091, k_vol=0.02, k_geo=0.01),
+    "15a": lambda mu, neg_mup, dphi: Hapke(mu, neg_mup, dphi, B0=1, HH=0.06, W=0.6),
+    "15b": lambda mu, neg_mup, dphi: Cox_Munk(mu, neg_mup, dphi, wind_speed=12, refrac_index=1.34),
+    "15c": lambda mu, neg_mup, dphi: RPV(mu, neg_mup, dphi, rho0=0.027, kappa=0.647, g=-0.169, h0=0.1),
+    "15d": lambda mu, neg_mup, dphi: Ross_Li(mu, neg_mup, dphi, k_iso=0.091, k_vol=0.02, k_geo=0.01),
 }
 
 

@@ -14,7 +14,7 @@ PythonicDISORT is intended to be easier to install, use, and modify than FORTRAN
 
 PythonicDISORT is based on Stamnes' FORTRAN DISORT (see References, in particular [2, 3, 8]),
 and as of v2.0, PythonicDISORT has every feature except for delta-M+ (omitted in favor of NT corrections).
-In addition, we added a subroutine to compute actinic fluxes to satisfy a user request, 
+In addition, we added a subroutine to compute actinic fluxes to satisfy a user request, added plotting functions,
 added analytic differentiation and integration with respect to optical depth, and improved on FORTRAN DISORT's handling of singularities.
 Further feature requests as well as feedback are welcome.
 
@@ -60,6 +60,8 @@ These notebooks double up as examples of how to use PythonicDISORT. The tests wh
 * Test Problem I: Antiderivative / integration functionality
 * Test Problem D: Derivative functionality
 * Test Problem NT: NT corrections, at the quadrature nodes and at arbitrary polar angles
+* Whether the outputs solve the radiative transfer equation with its boundary conditions
+* Fourier modes, input handling and subroutines
 
 # Installation
 
@@ -72,6 +74,7 @@ These notebooks double up as examples of how to use PythonicDISORT. The tests wh
 * `numpy >= 1.24.4`
 * `scipy >= 1.15.0`
 * (OPTIONAL) `pytest >= 6.2.5` (Required to use the command `pytest`, see *PyTest and examples of how to use PythonicDISORT*)
+* (OPTIONAL) `matplotlib >= 3.6.0` (Required to use the plotting functions `plot_heating_rate`, `plot_intensity_against_mu` and `plot_TOA_upward_intensity` in `PythonicDISORT.subroutines`)
 
 ## (OPTIONAL) Additional requirements to run the Jupyter Notebook
 * `jupyter > 1.0.0`

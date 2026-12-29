@@ -1,234 +1,135 @@
 import numpy as np
-import PythonicDISORT
-from PythonicDISORT.subroutines import _compare_antiderivative, _compare_derivative
+from PythonicDISORT.subroutines import Gauss_Legendre_quad
+from shared_setup import (
+    NQuad, PROBLEM, assert_small, beam_depth, delta_M, lowest_layers, mu_arr, mu_eval, phase_function, phi0, phi_eval,
+    phi_nodes, pseudo_spherical, relative_difference, solve, tau_arr, tau_eval,
+)
 from math import pi
 import pytest
 
 # ============================================================================================================
-# Test Problem NT: NT corrections, at the quadrature nodes and at arbitrary `mu` (`interpolate_mu=True`)
+# Test Problem NT: the Nakajima-Tanaka corrections of the intensity
 # ============================================================================================================
-
-# Inhomogeneous 3-layer atmosphere with delta-M scaling and NT corrections applicable
-tau_arr = np.array([2, 5, 8])
-NLayers = tau_arr.size
-omega_arr = np.array([0.85, 0.75, 0.6])
-NQuad = 8
-g_per_layer = np.array([0.85, 0.6, 0.2])
-Leg_coeffs_all = g_per_layer[:, None] ** np.arange(32)[None, :]
-mu0 = 0.6
-I0 = pi / mu0
-phi0 = 0.9 * pi
-f_arr = Leg_coeffs_all[:, NQuad]
-
-# Evaluation points; |mu| >= 0.01 since closer to the horizon the finite differences of `test_NT_derivative` are inaccurate
-rng = np.random.default_rng(0) # Seed the RNG
-mu_eval = np.repeat([-1, 1], 4) * rng.uniform(0.01, 1, 8)
-phi_eval = rng.uniform(0, 2 * pi, 4)
-tau_eval = np.concatenate([[0], tau_arr, rng.uniform(0, tau_arr[-1], 2)])
-# Antiderivatives are defined only up to a constant in each layer
-layer_tops = np.concatenate([[0], np.nextafter(tau_arr[:-1], np.inf)])  # Just inside each layer
-tau_top = layer_tops[np.searchsorted(tau_arr, tau_eval)]  # For the layer of each `tau_eval`
+# TMS restores the single scattering which the solver neglects. IMS reduces the error which remains around the direct beam.
+# See `D_test.py` and `I_test.py` for their tau-derivatives and antiderivatives
 
 
-def _pydisort(NT_cor, **kwargs):
-    return PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        NQuad,
-        f_arr=f_arr,
-        NT_cor=NT_cor,
-        **kwargs,
-    )
+def TMS(problem, mu, tau):
+    """The single scattering which the solver neglects, because delta-M scaling and `NFourier` truncate the phase function:
+    the integral along the line of sight which arrives at `tau` in the direction `mu, phi_eval`."""
+    vertical = {**problem, "mu0": 1, "radii_arr": np.array([])}  # The depth along an overhead beam is the vertical one
+    modes = np.arange(problem.get("NFourier", NQuad))[:, None]
+    tau_arr_with_0 = np.append(0, problem["tau_arr"])
+    intensity = np.zeros(phi_eval.size)
+    for l, (omega, f, Leg_coeffs) in enumerate(zip(problem["omega_arr"], problem["f_arr"], problem["Leg_coeffs_all"])):
+        exact = phase_function(Leg_coeffs, mu, phi_eval, -problem["mu0"], phi0)
+        # The solver has `NQuad` coefficients, without the fraction `f_arr`, and the first `NFourier` modes in `phi`
+        solver = phase_function(Leg_coeffs[:NQuad] - f, mu, phi_nodes, -problem["mu0"], phi0)
+        solver_modes = np.mean(solver * np.cos(modes * (phi_nodes - phi0)), axis=1) * (2 - (modes[:, 0] == 0))
+        neglected = exact - solver_modes @ np.cos(modes * (phi_eval - phi0))
+        # The part of the line of sight in layer l. What comes from more than 60 optical depths away is negligible
+        start, end = np.clip([tau, tau + 60 * mu], tau_arr_with_0[l], tau_arr_with_0[l + 1])
+        if start != end:
+            t, weights = Gauss_Legendre_quad(100, start, end)
+            attenuation = (beam_depth(vertical, t, True) - beam_depth(vertical, tau, True)) / mu + beam_depth(problem, t, True)
+            intensity += omega * problem["I0"] / (4 * pi) * neglected * (np.exp(-attenuation) @ weights / mu)
+    return intensity
 
 
-# ===== Consistency tests =====
+def IMS(problem, mu, tau):
+    """The IMS correction for downward `mu` as defined in section 3.7.2 of the Comprehensive Documentation: between the
+    layer boundaries it is interpolated between the corrections with the averages over the layers above each boundary."""
+    tau_arr_with_0 = np.append(0, problem["tau_arr"])
+    scattering = problem["omega_arr"] * np.diff(tau_arr_with_0)
+    residual = problem["Leg_coeffs_all"].copy()  # The part of the phase function which delta-M scaling removes
+    residual[:, :NQuad] = problem["f_arr"][:, None]
 
-def test_NT_at_quad_nodes():
-    """At the quadrature nodes, the corrections which are evaluated at the `mu` values passed to `u`
-    (`interpolate_mu=True`) must agree with those which are evaluated at the quadrature nodes."""
-    mu_arr, _, _, _, u_nodes = _pydisort(True)
-    u = _pydisort(True, interpolate_mu=True)[4]
+    def with_averages_above(boundary):
+        k = max(boundary, 1)  # Number of layers above
+        peak = np.sum((scattering * problem["f_arr"])[:k])
+        if peak == 0:
+            return np.zeros(phi_eval.size)
+        fraction = peak / tau_arr_with_0[k]
+        coeffs = scattering[:k] @ residual[:k] / peak
+        mu0 = problem["mu0"] / (1 - fraction)
+        t, weights = Gauss_Legendre_quad(100, 0, tau)
+        chi = (t * np.exp(-t / mu0 + (tau - t) / mu)) @ weights / (mu0 * -mu)
+        p = phase_function(2 * coeffs - coeffs**2, mu, phi_eval, -problem["mu0"], phi0)
+        return problem["I0"] / (4 * pi) * fraction**2 / (1 - fraction) * p * chi
 
-    for tau_derivative_order in (0, -1, 1):
-        ref = u_nodes(tau_eval, phi_eval, tau_derivative_order)
-        res = u(mu_arr, tau_eval, phi_eval, tau_derivative_order)
-        if tau_derivative_order == -1:
-            ref = ref - u_nodes(tau_top, phi_eval, -1)
-            res = res - u(mu_arr, tau_top, phi_eval, -1)
-        assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
-
-
-def test_NT_Fourier_error():
-    """`return_Fourier_error` leaves the intensities unchanged and, with the NT corrections, its last Fourier term
-    excludes the single scattering, which the corrections compute exactly. The Fourier error is then the relative
-    change of the corrected intensity from that term, max |u(NFourier) - u(NFourier - 1)| / |u(NFourier)|,
-    both at the quadrature nodes and at arbitrary `mu` (`interpolate_mu=True`)."""
-    print()
-    for interpolate_mu in (False, True):
-        args = (mu_eval, tau_eval, phi_eval) if interpolate_mu else (tau_eval, phi_eval)
-        for NFourier in (NQuad, NQuad // 2):
-            u = _pydisort(True, NFourier=NFourier, interpolate_mu=interpolate_mu)[-1]
-            u_prev = _pydisort(True, NFourier=NFourier - 1, interpolate_mu=interpolate_mu)[-1]
-            for tau_derivative_order in (0, -1, 1):
-                vals, Fourier_error = u(*args, tau_derivative_order, True)
-                ref = u(*args, tau_derivative_order)
-                assert np.max(np.abs(vals - ref)) <= 1e-12 * np.max(np.abs(ref))
-
-                u_abs = np.abs(vals)
-                mask = u_abs > 1e-8 * np.max(u_abs)
-                Fourier_error_ref = np.max(np.abs(vals - u_prev(*args, tau_derivative_order))[mask] / u_abs[mask])
-                print(
-                    f"interpolate_mu={interpolate_mu}, NFourier={NFourier}, order {tau_derivative_order}: "
-                    f"Fourier error {Fourier_error:.6e}, relative change {Fourier_error_ref:.6e}"
-                )
-                assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-8 * Fourier_error_ref
-        u = _pydisort(True, NFourier=1, interpolate_mu=interpolate_mu)[-1]
-        assert np.isnan(u(*args, return_Fourier_error=True)[1])
+    l = np.searchsorted(problem["tau_arr"], tau)
+    weight = (tau - tau_arr_with_0[l]) / (tau_arr_with_0[l + 1] - tau_arr_with_0[l])
+    return (1 - weight) * with_averages_above(l) + weight * with_averages_above(l + 1)
 
 
-def test_NT_NFourier_single_scattering():
-    """The NT corrections include the single scattering in every Fourier mode. In an atmosphere which scatters little
-    the single scattering dominates, so `NFourier < NLeg` may change the intensity only by
-    the multiple scattering in the dropped Fourier modes at the quadrature nodes and at
-    arbitrary `mu` (`interpolate_mu=True`)."""
-    print()
-    for interpolate_mu in (False, True):
-        args = (mu_eval, tau_eval, phi_eval) if interpolate_mu else (tau_eval, phi_eval)
-        args_top = (mu_eval, tau_top, phi_eval) if interpolate_mu else (tau_top, phi_eval)
-        u = {
-            NFourier: PythonicDISORT.pydisort(
-                tau_arr, 1e-3 * omega_arr,
-                Leg_coeffs_all,
-                mu0, I0, phi0,
-                NQuad,
-                f_arr=f_arr,
-                NT_cor=True,
-                NFourier=NFourier,
-                interpolate_mu=interpolate_mu,
-            )[-1]
-            for NFourier in (NQuad, NQuad // 2, 1)
-        }
-        for NFourier in (NQuad // 2, 1):
-            for tau_derivative_order in (0, -1, 1):
-                ref = u[NQuad](*args, tau_derivative_order)
-                res = u[NFourier](*args, tau_derivative_order)
-                if tau_derivative_order == -1:
-                    ref = ref - u[NQuad](*args_top, -1)
-                    res = res - u[NFourier](*args_top, -1)
-                diff = np.max(np.abs(res - ref))
-                print(
-                    f"interpolate_mu={interpolate_mu}, NFourier={NFourier}, order {tau_derivative_order}: "
-                    f"max diff {diff:.2e}, relative to max {diff / np.max(np.abs(ref)):.2e}"
-                )
-                assert diff <= 1e-3 * np.max(np.abs(ref))
+def singular_directions(problem):
+    """The downward `mu` for which the closed forms of the corrections are 0 / 0."""
+    thickness_arr = np.diff(problem["tau_arr"], prepend=0)
+    scaled_thickness_arr = (1 - problem["omega_arr"] * problem["f_arr"]) * thickness_arr
+    # TMS: the direction of the beam, which depends on the layer if there is `radii_arr`
+    mu_TMS = scaled_thickness_arr / np.diff(beam_depth(problem, problem["tau_arr"], delta_scaled=True), prepend=0)
+    # IMS: `mu0 / (1 - fraction)` with the fraction of `with_averages_above`, for each layer boundary
+    mu_IMS = problem["mu0"] * problem["tau_arr"] / np.cumsum(scaled_thickness_arr)
+    return -np.append(mu_TMS, mu_IMS)
 
 
-
-def test_NT_inapplicable():
-    """Without a beam, delta-M scaling, scattering or a truncated phase function,
-    `NT_cor=True` must warn and leave the intensity as it is."""
-    for omega_arr_case, Leg_coeffs_all_case, I0_case, f_arr_case in (
-        (omega_arr, Leg_coeffs_all, 0, f_arr),
-        (omega_arr, Leg_coeffs_all, I0, 0),
-        (0 * omega_arr, Leg_coeffs_all, I0, f_arr),
-        (omega_arr, Leg_coeffs_all[:, :NQuad], I0, f_arr),
-    ):
-        args = (tau_arr, omega_arr_case, Leg_coeffs_all_case, mu0, I0_case, phi0, NQuad)
-        ref = PythonicDISORT.pydisort(*args, b_neg=1, f_arr=f_arr_case)[4](tau_eval, phi_eval)
-        with pytest.warns(UserWarning, match="NT_cor"):
-            u = PythonicDISORT.pydisort(*args, b_neg=1, f_arr=f_arr_case, NT_cor=True)[4]
-        assert np.array_equal(u(tau_eval, phi_eval), ref)
+CASES = {
+    "plane-parallel": {},
+    "one layer": lowest_layers(1, **delta_M),
+    "two layers": lowest_layers(2, **delta_M),
+    # REVIEW (2026-12-29): changed case: the beam now grows downward in the second layer
+    "pseudo-spherical": pseudo_spherical,
+    "NFourier = 1": dict(NFourier=1),
+    "NFourier = 3": dict(NFourier=3),
+    "thick layers": lowest_layers(2, **delta_M, tau_arr=300 * tau_arr, mu0=0.1),
+}
 
 
-# ===== Identity tests =====
+@pytest.mark.parametrize("case", CASES)
+def test_NT_corrections(case):
+    """Do the NT corrections add the single scattering which the solver neglects (TMS) and, only downward and without
+    `radii_arr`, subtract the IMS correction?
 
-def test_interp_NT_antiderivative():
-    """The antiderivative branch of the corrections at evaluation points must
-    integrate correctly over each layer."""
-    u = _pydisort(True, interpolate_mu=True)[4]
-    diff, tol = _compare_antiderivative(lambda tau, *args: u(mu_eval, tau, phi_eval, *args), tau_arr)
-    assert diff <= tol
-
-
-def test_NT_derivative():
-    """The tau-derivative of the corrected intensity must match central finite differences of it,
-    at the quadrature nodes and at arbitrary `mu` (`interpolate_mu=True`), including at the
-    removable singularities of the corrections."""
-    tau_interior = np.random.default_rng(1).uniform(0.01, tau_arr[-1] - 0.01, 8)
-    u_nodes = _pydisort(True)[4]
-    diff, tol = _compare_derivative(lambda tau, *args: u_nodes(tau, phi_eval, *args), tau_interior)
-    assert diff <= tol
-
-    u = _pydisort(True, interpolate_mu=True)[4]
-    mu = np.append(mu_eval, -mu0)
-    diff, tol = _compare_derivative(lambda tau, *args: u(mu, tau, phi_eval, *args), tau_interior)
-    assert diff <= tol
-
-
-# ===== Singularity tests =====
-
-def test_interp_NT_singularity_continuity():
-    """The NT corrections' removable singularities at mu = -mu0 (TMS) and at the
-    IMS-scaled -mu0 are handled exactly by the phi-kernel formulations: evaluating
-    exactly AT the singular angles must give finite values matching the limit of
-    nearby evaluations to increasing accuracy."""
-    u_interpol_eval = _pydisort(True, interpolate_mu=True)[4]
-
-    # An IMS-scaled mu0: the whole-atmosphere average below equals the BOTTOM-boundary
-    # set of `pydisort`'s per-boundary NT statics (which weight by layer optical
-    # thickness following DISORT's `SECSCA`), so it is a removable-singularity candidate
-    # for evaluation points in the last layer
-    thickness_arr = np.diff(tau_arr, prepend=0)
-    sum1 = np.sum(omega_arr * thickness_arr)
-    omega_avg = sum1 / tau_arr[-1]
-    sum2 = np.sum(f_arr * omega_arr * thickness_arr)
-    f_avg = sum2 / sum1
-    scaled_mu0 = mu0 / (1 - omega_avg * f_avg)
-
-    for mu_sing in (-mu0, -scaled_mu0):
-        if mu_sing < -1:
-            continue
-        vals_at = u_interpol_eval(np.array([mu_sing]), tau_eval, phi_eval)
-        assert np.all(np.isfinite(vals_at))
-        scale = np.max(np.abs(vals_at))
-        for eps, rtol in ((1e-6, 1e-3), (1e-9, 1e-6), (1e-12, 1e-9)):
-            vals_near = u_interpol_eval(np.array([mu_sing * (1 + eps)]), tau_eval, phi_eval)
-            assert np.allclose(vals_near, vals_at, rtol=0, atol=rtol * scale)
+    Compared against: the integrals which define them, by quadrature along each line of sight.
+    Catches: the IMS correction added (until version 1.9) or with the wrong averages (1.7), the modes beyond `NFourier` lost
+    (2.0.1), 0 / 0 in thick atmospheres (1.5) or where the direct beam grows downward (2.0.4).
+    If it fails: look in `_NT_corrections.py`. Upward and for "pseudo-spherical" there is only TMS, see `_TMS_correction`; so
+    if these pass, see `_IMS_correction` and its averages over the layers. If only upward fails, see how the atmosphere is
+    turned upside down for it. If only "interpolate_mu" fails, the reason may be the directions for which the closed forms
+    are 0 / 0.
+    """
+    changes = {**delta_M, **CASES[case]}
+    problem = {**PROBLEM, **changes}
+    tau = np.append(tau_eval, problem["tau_arr"])
+    mu_interpolated = np.append(mu_eval, singular_directions(problem))
+    differences = {}
+    for name, interpolate_mu, mu in (("nodes", False, mu_arr), ("interpolate_mu", True, mu_interpolated)):
+        points = (mu, tau, phi_eval) if interpolate_mu else (tau, phi_eval)
+        corrections = np.array([[TMS(problem, m, t) for t in tau] for m in mu])
+        if case != "pseudo-spherical":
+            corrections[mu < 0] -= [[IMS(problem, m, t) for t in tau] for m in mu[mu < 0]]
+        reference = solve(**changes, interpolate_mu=interpolate_mu)[-1](*points) + corrections
+        result = solve(**changes, interpolate_mu=interpolate_mu, NT_cor=True)[-1](*points)
+        differences[f"{name}, upward"] = relative_difference(result[mu > 0], reference[mu > 0])
+        differences[f"{name}, downward"] = relative_difference(result[mu < 0], reference[mu < 0])
+    assert_small(differences)
 
 
-def test_NT_tau_continuity_at_layer_boundaries():
-    """The NT-corrected intensity must be continuous in `tau` across layer boundaries
-    of an inhomogeneous atmosphere. This exercises the IMS boundary-blending scheme
-    (the correction's per-boundary optical-property averages follow DISORT's `SECSCA`
-    at the layer boundaries and are blended/interpolated linearly in `tau` within each layer)."""
-    u_interpol_eval = _pydisort(True, interpolate_mu=True)[4]
-
-    scale = np.max(np.abs(u_interpol_eval(mu_eval, tau_eval, phi_eval)))
-    eps = 1e-11
-    for tau_b in tau_arr[:-1]:
-        above = u_interpol_eval(mu_eval, np.array([tau_b - eps]), phi_eval)
-        below = u_interpol_eval(mu_eval, np.array([tau_b + eps]), phi_eval)
-        assert np.allclose(above, below, rtol=0, atol=1e-8 * scale)
+INAPPLICABLE = {
+    "no beam": dict(I0=0),
+    "no delta-M scaling": dict(f_arr=0),
+    "no scattering": dict(omega_arr=np.zeros(3)),
+    "no more coefficients than the solver uses": dict(Leg_coeffs_all=delta_M["Leg_coeffs_all"][:, :NQuad]),
+}
 
 
-def test_NT_mu0_at_quadrature_node():
-    """`pydisort` no longer forbids `mu0` from coinciding with a quadrature node when
-    `NT_cor=True`; the corrected intensity must be finite there and continuous in `mu0`."""
-    mu_q = PythonicDISORT.subroutines.Gauss_Legendre_quad(NQuad // 2)[0]
-    mu0_sing = mu_q[2]
+@pytest.mark.parametrize("case", INAPPLICABLE)
+def test_NT_inapplicable(case):
+    """If there is nothing to correct, does `NT_cor=True` warn and change nothing?
 
-    def solve(m0):
-        return PythonicDISORT.pydisort(
-            tau_arr, omega_arr,
-            Leg_coeffs_all,
-            m0, I0, phi0,
-            NQuad,
-            f_arr=f_arr,
-            NT_cor=True,
-        )[4]
-
-    u_at = solve(mu0_sing)(tau_eval, phi_eval)
-    assert np.all(np.isfinite(u_at))
-    u_near = solve(mu0_sing * (1 + 1e-9))(tau_eval, phi_eval)
-    assert np.allclose(u_near, u_at, rtol=0, atol=1e-6 * np.max(np.abs(u_at)))
+    If it fails: look at the beginning of `_NT_corrections.py`.
+    """
+    changes = {**delta_M, "b_neg": 1, **INAPPLICABLE[case]}
+    with pytest.warns(UserWarning, match="`NT_cor=True` has no effect"):
+        u = solve(**changes, NT_cor=True)[-1]
+    assert np.array_equal(u(tau_eval, phi_eval), solve(**changes)[-1](tau_eval, phi_eval))

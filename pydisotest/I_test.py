@@ -1,25 +1,29 @@
 import numpy as np
 import PythonicDISORT
-from PythonicDISORT.subroutines import _compare_antiderivative
+from PythonicDISORT.subroutines import Gauss_Legendre_quad, _compare_antiderivative
+from shared_setup import (
+    DERIVATIVE_CASES, assert_small, layer_tops, output_functions, pseudo_spherical, relative_difference, tau_arr,
+    tau_derivative,
+)
 from math import pi
+import pytest
 
 # ======================================================================================================
-# Test Problem I: Antiderivative / integration functionality
+# Test Problem I: Antiderivative / integration functionality (`tau_derivative_order = -1`)
 # ======================================================================================================
 
 
 # ===== Identity tests =====
 
-def test_Ia():
-    print()
-    print("################################################ Test Ia ##################################################")
-    print("####################### Test integration when s(tau) (isotropic source) is constant #######################")
-    print()
-    
-    # Except for `s_poly_coeffs`, the optical parameters are identical to those in test 11a
-    
-    ######################################### PYDISORT ARGUMENTS #######################################
-    tau_arr = np.array([8/3, 16/3, 8]) # 3-layer homogeneous split
+def test_antiderivative_with_every_source():
+    """Do the antiderivatives of the fluxes and intensities give their integrals over each layer, with every source,
+    delta-M scaling, NT corrections and a BDRF? The Comprehensive Documentation demonstrates this test.
+
+    Compared against: adaptive quadrature of the same function, which never calls its antiderivative; to 1e-9.
+    Catches: an antiderivative of the isotropic source which ignores the delta-M scaling, as in version 1.4.
+    """
+    # Three identical layers with a linear isotropic source
+    tau_arr = np.array([8/3, 16/3, 8])
     NLayers = tau_arr.size
     omega_arr = np.full(NLayers, 0.8)
     NQuad = 16
@@ -28,158 +32,18 @@ def test_Ia():
     I0 = pi / mu0
     phi0 = 0.9 * pi
 
-    # Optional (used)
-    f_arr = np.repeat(Leg_coeffs_all[0, NQuad], NLayers)
-    NT_cor = True
-    b_neg=1
-    b_pos=1
-    BDRF=[1]
-    s_poly_coeffs=np.tile(np.arange(3) + 1, (NLayers, 1))
-
-    # Optional (unused)
-    NLeg=None
-    NFourier=None
-    only_flux=False
-    use_banded_solver_NLayers=5
-
-    ####################################################################################################
-
-    # Test points
     phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
-    # Call pydisort function
     flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,
         NQuad,
-        b_pos=b_pos,
-        b_neg=b_neg,
-        f_arr=f_arr,
-        BDRF=BDRF,
-        s_poly_coeffs=s_poly_coeffs[:, :1],
-        NT_cor=True,
-    )[1:]
-    
-    for func in (
-        flux_up,
-        lambda tau, *args: flux_down(tau, *args)[0],
-        lambda tau, *args: flux_down(tau, *args)[1],
-        u0,
-        lambda tau, *args: u(tau, phi_arr, *args),
-    ):
-        diff, tol = _compare_antiderivative(func, tau_arr)
-        assert diff <= tol
-    # ------------------------------------------------------------------------------------------------------------------
-
-
-def test_Ib():
-    print()
-    print("################################################ Test Ib ##################################################")
-    print("######################## Test integration when s(tau) (isotropic source) is linear ########################")
-    print()
-     
-    ######################################### PYDISORT ARGUMENTS #######################################
-    tau_arr = np.array([8/3, 16/3, 8]) # 3-layer homogeneous split
-    NLayers = tau_arr.size
-    omega_arr = np.full(NLayers, 0.8)
-    NQuad = 16
-    Leg_coeffs_all = np.tile(0.75 ** np.arange(32), (NLayers, 1))
-    mu0 = 0.6
-    I0 = pi / mu0
-    phi0 = 0.9 * pi
-
-    # Optional (used)
-    f_arr = np.repeat(Leg_coeffs_all[0, NQuad], NLayers)
-    NT_cor = True
-    b_neg=1
-    b_pos=1
-    BDRF=[1]
-    s_poly_coeffs=np.tile(np.arange(3) + 1, (NLayers, 1))
-
-    # Optional (unused)
-    NLeg=None
-    NFourier=None
-    only_flux=False
-    use_banded_solver_NLayers=5
-
-    ####################################################################################################
-
-    # Test points
-    phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
-
-    # Call pydisort function
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        NQuad,
-        b_pos=b_pos,
-        b_neg=b_neg,
-        f_arr=f_arr,
-        BDRF=BDRF,
-        s_poly_coeffs=s_poly_coeffs[:, :2],
-        NT_cor=True,
-    )[1:]
-    
-    for func in (
-        flux_up,
-        lambda tau, *args: flux_down(tau, *args)[0],
-        lambda tau, *args: flux_down(tau, *args)[1],
-        u0,
-        lambda tau, *args: u(tau, phi_arr, *args),
-    ):
-        diff, tol = _compare_antiderivative(func, tau_arr)
-        assert diff <= tol
-    # ------------------------------------------------------------------------------------------------------------------
-
-
-def test_Ic():
-    print()
-    print("################################################ Test Ic ##################################################")
-    print("######################## Test integration when s(tau) (isotropic source) is cubic #########################")
-    print()
-
-    ######################################### PYDISORT ARGUMENTS #######################################
-    tau_arr = np.array([8/3, 16/3, 8]) # 3-layer homogeneous split
-    NLayers = tau_arr.size
-    omega_arr = np.full(NLayers, 0.8)
-    NQuad = 16
-    Leg_coeffs_all = np.tile(0.75 ** np.arange(32), (NLayers, 1))
-    mu0 = 0.6
-    I0 = pi / mu0
-    phi0 = 0.9 * pi
-
-    # Optional (used)
-    f_arr = np.repeat(Leg_coeffs_all[0, NQuad], NLayers)
-    NT_cor = True
-    b_neg=1
-    b_pos=1
-    BDRF=[1]
-    s_poly_coeffs=np.tile(np.arange(3) + 1, (NLayers, 1))
-
-    # Optional (unused)
-    NLeg=None
-    NFourier=None
-    only_flux=False
-    use_banded_solver_NLayers=5
-
-    ####################################################################################################
-
-    # Test points
-    phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
-
-    # Call pydisort function
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        NQuad,
-        b_pos=b_pos,
-        b_neg=b_neg,
-        f_arr=f_arr,
-        BDRF=BDRF,
-        s_poly_coeffs=s_poly_coeffs,
+        b_pos=1,
+        b_neg=1,
+        f_arr=Leg_coeffs_all[:, NQuad],
+        BDRF=[1],
+        s_poly_coeffs=np.tile([1, 2], (NLayers, 1)),
         NT_cor=True,
     )[1:]
 
@@ -192,158 +56,52 @@ def test_Ic():
     ):
         diff, tol = _compare_antiderivative(func, tau_arr)
         assert diff <= tol
-    # ------------------------------------------------------------------------------------------------------------------
 
 
-def test_Id(): # inhomogeneous 3-layer atmosphere with cubic source
-    print()
-    print("################################################ Test Id ##################################################")
-    print("############### Test integration when s(tau) is cubic in an inhomogeneous 3-layer atmosphere ###############")
-    print()
+@pytest.mark.parametrize("case", DERIVATIVE_CASES)
+def test_derivative_of_antiderivative(case):
+    """Is the tau-derivative of the antiderivative of every output the output itself? The Comprehensive Documentation
+    demonstrates this test.
 
-    ######################################### PYDISORT ARGUMENTS #######################################
-    tau_arr = np.array([2, 5, 8]) # inhomogeneous layer thicknesses
-    NLayers = tau_arr.size
-    omega_arr = np.array([0.85, 0.75, 0.6]) # per-layer single-scattering albedo
-    NQuad = 8 # reduced from 16 to bound runtime cost of this added test
-    g_per_layer = np.array([0.85, 0.6, 0.2]) # forward / mid / near-isotropic asymmetry
-    Leg_coeffs_all = g_per_layer[:, None] ** np.arange(32)[None, :] # per-layer Henyey-Greenstein-like phase
-    mu0 = 0.6
-    I0 = pi / mu0
-    phi0 = 0.9 * pi
-
-    # Optional (used)
-    f_arr = Leg_coeffs_all[:, NQuad] # per-layer truncation fraction
-    NT_cor = True
-    b_neg = 1
-    b_pos = 1
-    BDRF = [1]
-    s_poly_coeffs = np.array([[1, 2, 3], [2, 1, 4], [3, 2, 1]]) # distinct cubic source coeffs per layer
-
-    # Optional (unused)
-    NLeg = None
-    NFourier = None
-    only_flux = False
-    use_banded_solver_NLayers = 5
-
-    ####################################################################################################
-
-    # Test points
-    phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
-
-    # Call pydisort function
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        NQuad,
-        b_pos=b_pos,
-        b_neg=b_neg,
-        f_arr=f_arr,
-        BDRF=BDRF,
-        s_poly_coeffs=s_poly_coeffs,
-        NT_cor=NT_cor,
-    )[1:]
-
-    for func in (
-        flux_up,
-        lambda tau, *args: flux_down(tau, *args)[0],
-        lambda tau, *args: flux_down(tau, *args)[1],
-        u0,
-        lambda tau, *args: u(tau, phi_arr, *args),
-    ):
-        diff, tol = _compare_antiderivative(func, tau_arr)
-        assert diff <= tol
-    # ------------------------------------------------------------------------------------------------------------------
+    Compared against: the output, with the derivative by finite differences. An output which is itself wrong is not noticed.
+    Catches: the scale factor of delta-M missing (version 1.4) or of the wrong layer (1.6), and outputs which ignore the
+    request for their antiderivative if there is no beam (0.9.4).
+    If it fails: `DERIVATIVE_CASES` in `shared_setup.py` says where to look for each test ID.
+    """
+    changes, tau = DERIVATIVE_CASES[case]
+    differences = {}
+    for name, func in output_functions(**changes).items():
+        differences[name] = relative_difference(tau_derivative(lambda t: func(t, -1), tau), func(tau))
+    assert_small(differences, 1e-9)
 
 
-def test_Ie(): # no beam source: only boundary and isotropic sources
-    print()
-    print("################################################ Test Ie ##################################################")
-    print("################## Test integration without a beam source (boundary + isotropic sources) ##################")
-    print()
-
-    ######################################### PYDISORT ARGUMENTS #######################################
-    tau_arr = np.array([2, 5, 8])
-    NLayers = tau_arr.size
-    omega_arr = np.array([0.85, 0.75, 0.6])
-    NQuad = 8
-    Leg_coeffs_all = np.zeros((NLayers, NQuad))
-    Leg_coeffs_all[:, 0] = 1
-    mu0 = 0
-    I0 = 0 # No beam source; this combination once took a wrong branch in `u0`'s antiderivative
-    phi0 = 0
-
-    # Optional (used)
-    b_neg = 1 / pi
-    b_pos = 1 / pi
-    s_poly_coeffs=np.tile(np.arange(3) + 1, (NLayers, 1))
-
-    ####################################################################################################
-
-    # Test points
-    phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
-
-    # Call pydisort function
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
-        tau_arr, omega_arr,
-        Leg_coeffs_all,
-        mu0, I0, phi0,
-        NQuad,
-        b_pos=b_pos,
-        b_neg=b_neg,
-        s_poly_coeffs=s_poly_coeffs[:, :2],  # Linear
-    )[1:]
-
-    for func in (
-        flux_up,
-        lambda tau, *args: flux_down(tau, *args)[0],
-        u0,
-        lambda tau, *args: u(tau, phi_arr, *args),
-    ):
-        diff, tol = _compare_antiderivative(func, tau_arr)
-        assert diff <= tol
-    # ------------------------------------------------------------------------------------------------------------------
+SLOW_EXPONENTIALS = {
+    "thin atmosphere, nearly conservative scattering": dict(tau_arr=0.01 * tau_arr, omega_arr=np.full(3, 1 - 1e-6)),
+    # REVIEW (2026-12-29): new case
+    # This `mu0` was determined by root-finding: the direct beam is as strong at the bottom of the second layer as at its top, so
+    # its cosine there is infinite. With fewer digits it would only be large
+    "beam which neither decays nor grows in the second layer": {**pseudo_spherical, "mu0": 0.11974118452679432},
+}
 
 
+@pytest.mark.parametrize("case", SLOW_EXPONENTIALS)
+def test_antiderivative_of_slow_exponentials(case):
+    """Are the antiderivatives still accurate if an exponential of the solution hardly varies across a layer?
 
-def test_If():
-    print()
-    print("################################################ Test If ##################################################")
-    print("############ Test integration in an optically thin atmosphere with nearly conservative scattering ##########")
-    print()
-
-    ######################################### PYDISORT ARGUMENTS #######################################
-    tau_arr = np.array([0.01])
-    omega_arr = 1 - 1e-6
-    NQuad = 16
-    Leg_coeffs_all = 0.85 ** np.arange(32)
-    mu0 = 0.6
-    I0 = pi / mu0
-    phi0 = 0.9 * pi
-
-    # Optional (used)
-    f_arr = Leg_coeffs_all[NQuad]
-
-    ####################################################################################################
-
-    # Test points
-    rng = np.random.default_rng(0)  # Seed the RNG
-    phi_arr = rng.uniform(0, 2 * pi, 4)
-    mu_eval = np.repeat([-1, 1], 4) * rng.uniform(0.01, 1, 8)
-
-    # Call pydisort function
-    args = (tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad)
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(*args, f_arr=f_arr)[1:]
-    u_at_mu = PythonicDISORT.pydisort(*args, f_arr=f_arr, interpolate_mu=True)[-1]
-
-    for func in (
-        flux_up,
-        lambda tau, *args: flux_down(tau, *args)[0],
-        u0,
-        lambda tau, *args: u(tau, phi_arr, *args),
-        lambda tau, *args: u_at_mu(mu_eval, tau, phi_arr, *args),
-    ):
-        diff, tol = _compare_antiderivative(func, tau_arr)
-        assert diff <= tol
-    # ------------------------------------------------------------------------------------------------------------------
+    Compared against: quadrature of the same output over each layer, since finite differences would amplify the round-off.
+    Catches: the exponentials divided by their rates (until version 2.0.4) instead of integrated from a boundary of the layer.
+    If it fails: look for `expm1` in `_um_at_nodes` in `_assemble_intensity_and_fluxes.py` or, if only the beam fails, at
+    `_beam_tau_derivative` in `subroutines.py`. If it fails only with `interpolate_mu`, look for `exprel` in `_IotS.py`. If
+    every output fails, look at which layer `_process_tau` in `pydisort.py` takes the boundaries to belong to.
+    """
+    changes = SLOW_EXPONENTIALS[case]
+    bottoms = changes["tau_arr"]
+    tops = layer_tops(bottoms)
+    nodes, weights = Gauss_Legendre_quad(60)
+    tau = tops[:, None] + (bottoms - tops)[:, None] * nodes  # The quadrature nodes in each layer
+    differences = {}
+    for name, func in output_functions(**changes).items():
+        values = func(tau.ravel())
+        integrals = values.reshape(*values.shape[:-1], *tau.shape) @ weights * (bottoms - tops)
+        differences[name] = relative_difference(func(bottoms, -1) - func(tops, -1), integrals)
+    assert_small(differences, 1e-9)

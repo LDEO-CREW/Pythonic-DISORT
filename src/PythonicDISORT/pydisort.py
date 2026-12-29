@@ -1,5 +1,5 @@
 from PythonicDISORT import subroutines
-from PythonicDISORT.subroutines import prepend
+from PythonicDISORT.subroutines import _masked_to_nan, prepend
 from PythonicDISORT._assemble_intensity_and_fluxes import _assemble_intensity_and_fluxes
 from PythonicDISORT._NT_corrections import _NT_corrections
 import warnings
@@ -9,7 +9,7 @@ from math import pi
 
 
 def pydisort(
-    # ---------------- Required -----------------
+    # ---------------- Required ----------------
     # The medium
     tau_arr, omega_arr,
     Leg_coeffs_all,
@@ -17,7 +17,7 @@ def pydisort(
     mu0, I0, phi0,
     # Number of streams (largely controls cost)
     NQuad,
-    # ---------------- Optional -----------------
+    # ---------------- Optional ----------------
     # Internal isotropic source
     s_poly_coeffs=np.array([[]]),
     # Boundary sources
@@ -129,6 +129,8 @@ def pydisort(
     radii_arr : optional, array
         Distance of each layer boundary from the centre of the planet, from the top boundary to the
         bottom boundary (``NLayers + 1`` values), in any unit of length for pseudo-spherical correction.
+        Since only the direct beam accounts for the curved atmosphere, and not the line of sight, 
+        do not expect accurate intensities far from the vertical.
     only_flux : optional, bool
         If ``True``, only the zeroth Fourier mode is solved for (``NFourier`` is set to 1)
         and ``u`` is not returned.
@@ -178,6 +180,9 @@ def pydisort(
     -----
     The arguments of the output functions are arrays or floats; a float does not add an axis to the output.
     The ``mu`` axis of ``u0`` and ``u`` corresponds to ``mu_arr``, or to the argument ``mu`` if ``interpolate_mu=True``.
+
+    Masked values, e.g. from netCDF4, are treated as NaN, like xarray does.
+    The output functions return NaN where one of their arguments is NaN.
 
     Pass ``tau_derivative_order=1`` or ``-1`` to any output function to switch to its derivative or an antiderivative
     with respect to ``tau``. The antiderivatives are not continuous across layers, so integrate layer by layer
@@ -240,16 +245,19 @@ def pydisort(
     | `beam_arr_with_0`            | `NLayers + 1`        |
     """
     
-    # Turn the inputs into new arrays of floats. This drops the mask of a masked array, 
-    # so that the fill values under it face the input checks
+    # Turn the inputs into new arrays of floats
     # --------------------------------------------------------------------------------------------------------------------------
-    tau_arr = np.array(tau_arr, dtype=float, ndmin=1)
-    omega_arr = np.array(omega_arr, dtype=float, ndmin=1)
-    Leg_coeffs_all = np.array(Leg_coeffs_all, dtype=float, ndmin=2)
-    f_arr = np.array(f_arr, dtype=float, ndmin=1)
-    s_poly_coeffs = np.array(s_poly_coeffs, dtype=float, ndmin=2)
-    radii_arr = np.array(radii_arr, dtype=float, ndmin=1)
+    tau_arr = np.array(_masked_to_nan(tau_arr), dtype=float, ndmin=1)
+    omega_arr = np.array(_masked_to_nan(omega_arr), dtype=float, ndmin=1)
+    Leg_coeffs_all = np.array(_masked_to_nan(Leg_coeffs_all), dtype=float, ndmin=2)
+    f_arr = np.array(_masked_to_nan(f_arr), dtype=float, ndmin=1)
+    s_poly_coeffs = np.array(_masked_to_nan(s_poly_coeffs), dtype=float, ndmin=2)
+    radii_arr = np.array(_masked_to_nan(radii_arr), dtype=float, ndmin=1)
     tau_arr.setflags(write=False)  # It is also an attribute of the output functions
+    # netCDF4 and xarray return even a single value as an array, which `[()]` turns into a float
+    mu0 = np.array(_masked_to_nan(mu0), dtype=float)[()]
+    I0 = np.array(_masked_to_nan(I0), dtype=float)[()]
+    phi0 = np.array(_masked_to_nan(phi0), dtype=float)[()]
     # --------------------------------------------------------------------------------------------------------------------------
     
     # Setup
@@ -275,7 +283,8 @@ def pydisort(
     there_is_iso_source = Nscoeffs > 0
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Input checks (refer to section 1 of the Comprehensive Documentation)
+    # Input checks
+    # Refer to section 1 of the Comprehensive Documentation
     # --------------------------------------------------------------------------------------------------------------------------
     # Layer thicknesses must be positive, hence also optical depths
     if not np.all(thickness_arr > 0):
@@ -334,6 +343,11 @@ def pydisort(
         raise ValueError("The number of quadrature nodes `Nphi_bpos` must be positive.")
     if callable(b_neg) and not Nphi_bneg > 0:
         raise ValueError("The number of quadrature nodes `Nphi_bneg` must be positive.")
+    # Fewer quadrature nodes than Fourier modes may cause aliasing
+    if callable(b_pos) and Nphi_bpos < NFourier:
+        warnings.warn("`Nphi_bpos` should be at least `NFourier` (defaults to `NQuad`), else the Fourier modes of `b_pos` may be inaccurate due to aliasing.")
+    if callable(b_neg) and Nphi_bneg < NFourier:
+        warnings.warn("`Nphi_bneg` should be at least `NFourier` (defaults to `NQuad`), else the Fourier modes of `b_neg` may be inaccurate due to aliasing.")
     # The fractional scattering must be between 0 and 1, excluding 1
     if not (np.all(0 <= f_arr) and np.all(f_arr < 1)):
         raise ValueError("The fractional scattering must be between 0 and 1, excluding 1.")
@@ -357,6 +371,8 @@ def pydisort(
         raise ValueError("`BDRF` must be a list or a function.")
     if BDRF_is_function and not Nphi_BDRF > 0:
         raise ValueError("The number of quadrature nodes `Nphi_BDRF` must be positive.")
+    if BDRF_is_function and Nphi_BDRF < NFourier:
+        warnings.warn("`Nphi_BDRF` should be at least `NFourier` (defaults to `NQuad`), else the Fourier modes of `BDRF` may be inaccurate due to aliasing.")
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Post input checks setup
@@ -369,16 +385,19 @@ def pydisort(
         BDRF = BDRF.copy()  # The output functions read it when they are called
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Generation of "double-Gauss" quadrature weights and points (refer to section 3.3 of the Comprehensive Documentation)
+    # Generation of "double-Gauss" quadrature weights and points
+    # Refer to section 3.3 of the Comprehensive Documentation
     # --------------------------------------------------------------------------------------------------------------------------
     # For positive mu values (the weights are identical for both domains)
     mu_arr_pos, W = subroutines.Gauss_Legendre_quad(N)  # mu_arr_neg = -mu_arr_pos
     mu_arr = np.concatenate([mu_arr_pos, -mu_arr_pos])
     M_inv = 1 / mu_arr_pos
+    # --------------------------------------------------------------------------------------------------------------------------
 
-    # Delta-M scaling; there is no scaling if f = 0
+    # Delta-M scaling
     # Refer to sections 1.3 and 3.2 of the Comprehensive Documentation
     # --------------------------------------------------------------------------------------------------------------------------
+    # There is no scaling if f = 0
     if np.any(f_arr > 0):
 
         scale_tau = 1 - omega_arr * f_arr
@@ -409,21 +428,23 @@ def pydisort(
     I0_div_4pi = I0 / (4 * pi)
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Input checks, layer indices and delta-scaled `tau` of the evaluation points of the output functions; nothing is
-    # cached between calls, so that the output functions hold no mutable state and may be called from several threads at once
+    # Input checks, layer indices and delta-scaled `tau` of the evaluation points of the output functions
     # --------------------------------------------------------------------------------------------------------------------------
+    # Nothing is cached between calls, so that the output functions hold no mutable state and may be called from
+    # several threads at once
     is_delta_scaled = np.any(scale_tau != 1)
 
     def _process_tau(tau, tau_derivative_order):
         """Checks the `tau` and `tau_derivative_order` of an output function;
         returns the layer indices and delta-scaled `tau` for the evaluation grid `tau`.
         """
-        if not (np.all(tau >= 0) and np.all(tau <= tau_arr[-1])):
+        # Allow NaN to pass (the outputs will be NaN)
+        if np.any((tau < 0) | (tau > tau_arr[-1])):
             raise ValueError(f"tau input outside the tau range specified for the atmosphere, 0 to {tau_arr[-1]} per `tau_arr`.")
         if tau_derivative_order is True or tau_derivative_order not in (-1, 0, 1):
             raise ValueError("`tau_derivative_order` must be -1 (antiderivative), 0 or 1 (derivative).")
-        # Atmospheric layer indices: smallest l with tau <= tau_arr[l]
-        l = np.searchsorted(tau_arr, tau, side="left")
+        # Atmospheric layer indices: smallest l with tau <= tau_arr[l], or the last layer if `tau` is NaN
+        l = np.searchsorted(tau_arr[:-1], tau, side="left")
         if is_delta_scaled:
             scaled_tau = scaled_tau_arr_with_0[l + 1] - (tau_arr[l] - tau) * scale_tau[l]
         else:
@@ -431,10 +452,11 @@ def pydisort(
         return l, scaled_tau
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Direct beam: its slant optical depth at each layer boundary and its cosine in each layer,
-    # for the atmosphere and for the delta-scaled atmosphere.
-    # Refer to section 4.2 of the Comprehensive Documentation for the pseudo-spherical correction.
+    # Direct beam
+    # Refer to section 4.2 of the Comprehensive Documentation for the pseudo-spherical correction
     # --------------------------------------------------------------------------------------------------------------------------
+    # Its slant optical depth at each layer boundary and its cosine in each layer,
+    # for the atmosphere and for the delta-scaled atmosphere
     if not there_is_beam_source:
         mu0_arr = scaled_mu0_arr = slant_tau_arr_with_0 = scaled_slant_tau_arr_with_0 = None
 
@@ -450,13 +472,19 @@ def pydisort(
         Chapman_factors = subroutines.compute_Chapman_factors(mu0, radii_arr)
         slant_tau_arr_with_0 = prepend(Chapman_factors @ thickness_arr, NLayers, 0)
         scaled_slant_tau_arr_with_0 = prepend(Chapman_factors @ scaled_thickness_arr, NLayers, 0)
-        mu0_arr = thickness_arr / np.diff(slant_tau_arr_with_0)
-        scaled_mu0_arr = scaled_thickness_arr / np.diff(scaled_slant_tau_arr_with_0)
+        # It is negative if the beam grows downward, as it can in a thin layer below a thick one, and infinite if it is constant.
+        # The solution remains accurate in both cases: only the reciprocal, i.e. the beam's decay rate, is used, which is then
+        # negative or 0.
+        with np.errstate(divide="ignore"):
+            mu0_arr = thickness_arr / np.diff(slant_tau_arr_with_0)
+            scaled_mu0_arr = scaled_thickness_arr / np.diff(scaled_slant_tau_arr_with_0)
     # Transmittance of the direct beam at each delta-scaled layer boundary
     beam_arr_with_0 = np.exp(-scaled_slant_tau_arr_with_0) if there_is_beam_source else None
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Delta-M scaled solution; the flux is never NT-corrected
+    # Delta-M scaled solution
+    # --------------------------------------------------------------------------------------------------------------------------
+    # The flux is never NT-corrected
     outputs = _assemble_intensity_and_fluxes(
         scaled_omega_arr,
         tau_arr, tau_arr_with_0,
@@ -485,9 +513,12 @@ def pydisort(
     if only_flux:
         return (mu_arr,) + outputs
     flux_up, flux_down, u0, u_star = outputs
+    # --------------------------------------------------------------------------------------------------------------------------
 
-    # NT corrections to the intensity but not the flux (refer to section 3.7 of the Comprehensive Documentation).
-    # With the pseudo-spherical correction only the TMS correction is performed (refer to section 4.2).
+    # NT corrections to the intensity but not the flux
+    # Refer to section 3.7 of the Comprehensive Documentation
+    # --------------------------------------------------------------------------------------------------------------------------
+    # With the pseudo-spherical correction only the TMS correction is performed (refer to section 4.2)
     u = _NT_corrections(
         u_star,
         NT_cor,
@@ -509,8 +540,9 @@ def pydisort(
         scaled_thickness_arr,
         scaled_omega_arr,
         mu0, phi0, I0_div_4pi,
-        scaled_mu0_arr, scaled_slant_tau_arr_with_0, beam_arr_with_0,
+        scaled_mu0_arr, scaled_slant_tau_arr_with_0,
         there_is_beam_source,
     )
+    # --------------------------------------------------------------------------------------------------------------------------
 
     return mu_arr, flux_up, flux_down, u0, u

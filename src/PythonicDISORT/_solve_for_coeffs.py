@@ -6,7 +6,7 @@ import scipy as sc
 
 
 def _solve_for_coeffs(
-    NFourier,                                 # Number of intensity Fourier modes
+    NFourier,                                 # Number of intensity Fourier modes to solve
     G_collect,                                # Eigenvector matrices
     K_collect,                                # Eigenvalues
     B_collect,                                # Coefficients vectors for particular solutions
@@ -66,13 +66,15 @@ def _solve_for_coeffs(
     | `mathscr_v_bottom`  | `NLayers x NQuad`            | Same but at the bottom of each layer
 
     """
-    ################################## Solve for coefficients of homogeneous solution ##########################################
-    ############# Refer to section 3.5.2 (single-layer) and 4 (multi-layer) of the Comprehensive Documentation #################
+    # ==========================================================================================================================
+    # Solve for coefficients of homogeneous solution
+    # Refer to sections 3.5.2 (single-layer) and 4 (multi-layer) of the Comprehensive Documentation
+    # ==========================================================================================================================
 
     use_banded_solver = (NLayers >= use_banded_solver_NLayers)
     dim = NLayers * NQuad
     C_collect = np.empty((NFourier, dim))
-    thickness = np.diff(scaled_tau_arr_with_0)                                                       # (NLayers,)
+    scaled_thickness_arr = np.diff(scaled_tau_arr_with_0)  # (NLayers,)
     if there_is_iso_source:
         mathscr_v_top = _poly_tau_derivative(Nscoeffs, mathscr_v_coeffs, scaled_tau_arr_with_0[:-1], 0)
         mathscr_v_bottom = _poly_tau_derivative(Nscoeffs, mathscr_v_coeffs, scaled_tau_arr_with_0[1:], 0)
@@ -125,15 +127,16 @@ def _solve_for_coeffs(
             return as_strided(base, shape=(NLayers - 1, nrows, N),
                               strides=(NQuad * (sR + sC), sR, sC))
 
-    # The views of the LHS blocks, which every Fourier mode rewrites.
+    # The views of the LHS blocks, which every Fourier mode rewrites. The columns (and unknowns) of each layer are in
+    # the order negative then positive eigenvalues, the reverse of `K_collect`; section 3.5.2 explains why.
     top_left, top_right = _block(0, 0, N), _block(0, N, N)
     bottom_left, bottom_right = _block(i_bot, j_bot_left, N), _block(i_bot, i_bot, N)
-    lo_nn = _blocks_batched(N, 0, N)
-    lo_pn = _blocks_batched(2 * N, 0, N)
-    lo_p = _blocks_batched(N, N, NQuad)
-    hi_n = _blocks_batched(N, NQuad, NQuad)
-    hi_np = _blocks_batched(N, 3 * N, N)
-    hi_pp = _blocks_batched(2 * N, 3 * N, N)
+    LHS_l_pn = _blocks_batched(N, 0, N)
+    LHS_l_nn = _blocks_batched(2 * N, 0, N)
+    LHS_l_ap = _blocks_batched(N, N, NQuad)
+    LHS_lp1_an = _blocks_batched(N, NQuad, NQuad)
+    LHS_lp1_pp = _blocks_batched(N, 3 * N, N)
+    LHS_lp1_np = _blocks_batched(2 * N, 3 * N, N)
 
     # Some kind of loop over `NFourier` must exist since LAPACK's banded solver cannot batch-solve
     for m in range(NFourier):
@@ -144,15 +147,13 @@ def _solve_for_coeffs(
         K_collect_m = K_collect[m, :, :]
             
         # Generate mathscr_D (BDRF term)
-        # Just for this part, refer to section 3.3.2 of the Comprehensive Documentation
+        # Refer to section 3.3.2 of the Comprehensive Documentation
         # --------------------------------------------------------------------------------------------------------------------------
         if there_is_BDRF_mode:
             mathscr_D_neg = (1 + m_equals_0 * 1) * BDRF_at_nodes[m]
             R = mathscr_D_neg * mu_arr_pos_times_W[None, :]
-
         # --------------------------------------------------------------------------------------------------------------------------
-    
-    
+
         # Assemble RHS
         # --------------------------------------------------------------------------------------------------------------------------
         # Top Dirichlet BC
@@ -195,51 +196,54 @@ def _solve_for_coeffs(
 
             else:
                 RHS[-N:] -= B_collect_m[-1, :N] * beam_arr_with_0[-1]
-            
         # --------------------------------------------------------------------------------------------------------------------------
-        
-        
-        # Assemble LHS and solve (the old version of this code is replicated in section 4 of the Comprehensive Documentation)
+
+        # Assemble LHS and solve
         # --------------------------------------------------------------------------------------------------------------------------
+        # The old version of this code is replicated in section 4 of the Comprehensive Documentation
+
         # Per-layer thickness exponentials, computed once per Fourier mode and reused below.
-        # If looping over `l in range(NLayers)`, the line below would be `E_pos_full[l] = exp(-thickness[l] * K_pos[l])`.
+        # If looping over `l in range(NLayers)`, the line below would be
+        # `E_collect_m[l] = exp(-scaled_thickness_arr[l] * K_pos[l])`.
         # The negative eigenvalues are the negated positive ones, so these are also the exponentials of the former.
-        E_pos_full = np.exp(-thickness[:, None] * K_collect_m[:, N:])                                # (NLayers, N)
+        E_collect_m = np.exp(-scaled_thickness_arr[:, None] * K_collect_m[:, :N])                    # (NLayers, N)
 
         # ---------------- Top BC ----------------
         G_0 = G_collect_m[0]
-        top_left[:] = G_0[N:, :N]
-        top_right[:] = G_0[N:, N:] * E_pos_full[:1]
+        top_left[:] = G_0[N:, N:]
+        top_right[:] = G_0[N:, :N] * E_collect_m[:1]
 
         # ---------------- Bottom BC ----------------
         G_L = G_collect_m[-1]
-        G_L_pn = G_L[:N, :N]
-        G_L_pp = G_L[:N, N:]
+        G_L_pn = G_L[:N, N:]
+        G_L_pp = G_L[:N, :N]
         if there_is_BDRF_mode:
-            bottom_left[:] = (G_L_pn - R @ G_L[N:, :N]) * E_pos_full[-1:]
-            bottom_right[:] = G_L_pp - R @ G_L[N:, N:]
+            bottom_left[:] = (G_L_pn - R @ G_L[N:, N:]) * E_collect_m[-1:]
+            bottom_right[:] = G_L_pp - R @ G_L[N:, :N]
         else:
-            bottom_left[:] = G_L_pn * E_pos_full[-1:]
+            bottom_left[:] = G_L_pn * E_collect_m[-1:]
             bottom_right[:] = G_L_pp
 
         # ---------------- Interlayer / continuity BCs (batched across layers) ----------------
-        E_lm1l = E_pos_full[:-1, None, :]                                                        # (NLayers-1, 1, N)
-        E_llp1 = E_pos_full[1:,  None, :]                                                        # (NLayers-1, 1, N)
-        G_lo = G_collect_m[:-1]                                                                  # (NLayers-1, NQuad, NQuad)
-        G_hi = G_collect_m[1:]                                                                   # (NLayers-1, NQuad, NQuad)
+        E_lm1l = E_collect_m[:-1, None, :]                                                       # (NLayers-1, 1, N)
+        E_llp1 = E_collect_m[1:,  None, :]                                                       # (NLayers-1, 1, N)
+        G_l = G_collect_m[:-1]                                                                   # (NLayers-1, NQuad, NQuad)
+        G_lp1 = G_collect_m[1:]                                                                  # (NLayers-1, NQuad, NQuad)
 
-        lo_nn[:] = G_lo[:, :N, :N] * E_lm1l
-        lo_pn[:] = G_lo[:, N:, :N] * E_lm1l
-        lo_p[:]  = G_lo[:, :,  N:]
-        hi_n[:]  = -G_hi[:, :,  :N]
-        hi_np[:] = -G_hi[:, :N, N:] * E_llp1
-        hi_pp[:] = -G_hi[:, N:, N:] * E_llp1
+        LHS_l_pn[:] = G_l[:, :N, N:] * E_lm1l
+        LHS_l_nn[:] = G_l[:, N:, N:] * E_lm1l
+        LHS_l_ap[:] = G_l[:, :, :N]
+        LHS_lp1_an[:] = -G_lp1[:, :, N:]
+        LHS_lp1_pp[:] = -G_lp1[:, :N, :N] * E_llp1
+        LHS_lp1_np[:] = -G_lp1[:, N:, :N] * E_llp1
 
         if use_banded_solver:
             # LAPACK's banded solver is called directly instead of `scipy.linalg.solve_banded` which copies the LHS twice.
             _, _, C_collect[m, :], info = sc.linalg.lapack.dgbsv(Nsupsubdiags, Nsupsubdiags, LHS_dof, RHS, overwrite_ab=True)
-            if info > 0:
-                raise np.linalg.LinAlgError("Singular matrix")  # As `np.linalg.solve` raises on the dense path
+            if info > 0:  # `info = 1` indicates either an exactly singular matrix or NaNs in the matrix
+                if not np.any(np.isnan(K_collect_m)):
+                    raise np.linalg.LinAlgError("Singular matrix")  # Singular matrix, raised here and by `np.linalg.solve` on the dense path
+                C_collect[m, :] = np.nan
             LHS_dof[:] = 0  # It was overwritten by the LU factors
         else:
             # Defer to the single batched solve over all Fourier modes below
@@ -251,4 +255,5 @@ def _solve_for_coeffs(
         # One batched call for all Fourier modes
         C_collect = np.linalg.solve(LHS_batch, RHS_batch[:, :, None])[:, :, 0]
 
-    return C_collect.reshape((NFourier, NLayers, NQuad))
+    # Swap the halves of the unknowns of each layer to match the order of `K_collect`
+    return np.roll(C_collect.reshape((NFourier, NLayers, NQuad)), N, axis=2)

@@ -31,3 +31,9 @@ notebook_dependencies = [
 
 [project.urls]
 "Homepage" = "https://github.com/LDEO-CREW/Pythonic-DISORT"
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    "error::UserWarning:PythonicDISORT",  # It may only warn if a test expects it
+    "error::RuntimeWarning:PythonicDISORT",  # Nor may NumPy, e.g. of an overflow or a division by zero
+]
