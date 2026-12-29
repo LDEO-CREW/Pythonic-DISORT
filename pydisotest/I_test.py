@@ -77,12 +77,10 @@ def test_derivative_of_antiderivative(case):
 
 SLOW_EXPONENTIALS = {
     "thin atmosphere, nearly conservative scattering": dict(tau_arr=0.01 * tau_arr, omega_arr=np.full(3, 1 - 1e-6)),
-    # REVIEW (2026-12-29): new case
     # This `mu0` was determined by root-finding: the direct beam is as strong at the bottom of the second layer as at its top, so
-    # its cosine there is infinite. With fewer digits it would only be large
+    # its cosine there is infinite.
     "beam which neither decays nor grows in the second layer": {**pseudo_spherical, "mu0": 0.11974118452679432},
 }
-
 
 @pytest.mark.parametrize("case", SLOW_EXPONENTIALS)
 def test_antiderivative_of_slow_exponentials(case):

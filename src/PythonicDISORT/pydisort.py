@@ -130,7 +130,7 @@ def pydisort(
         Distance of each layer boundary from the centre of the planet, from the top boundary to the
         bottom boundary (``NLayers + 1`` values), in any unit of length for pseudo-spherical correction.
         Since only the direct beam accounts for the curved atmosphere, and not the line of sight, 
-        do not expect accurate intensities far from the vertical.
+        do not expect accurate intensities at glancing evaluation angles.
     only_flux : optional, bool
         If ``True``, only the zeroth Fourier mode is solved for (``NFourier`` is set to 1)
         and ``u`` is not returned.

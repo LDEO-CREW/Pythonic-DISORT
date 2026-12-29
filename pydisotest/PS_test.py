@@ -43,25 +43,23 @@ Leg_coeffs_all_C = np.zeros((tau_arr_C.size, NQuad_C + 1))
 Leg_coeffs_all_C[:, 0] = 1
 Leg_coeffs_all_C[:, 2] = 0.47821149 / 5
 
-# REVIEW (2026-12-29): new case D
-# D: thin cirrus from 12 to 10 km and haze in the lowest 2 km, in the atmosphere of case C but at 870 nm, with a Lambertian surface
-# and 32 streams. The direct beam grows downward through the clear air between them. The rows are the molecules, cirrus and haze
+# D: thin cloud from 12 to 10 km (layer 7) in the atmosphere of case C but with 1/20 of its optical thickness, with a Lambertian
+# surface and 32 streams. The direct beam grows downward through the clear air below the cloud, which absorbs slightly
 NQuad_D = 32
-degrees = np.arange(NQuad_D + 1)
-thicknesses = np.zeros((3, tau_arr_C.size))
-thicknesses[0] = np.diff(tau_arr_C, prepend=0) * (412 / 870) ** 4
-thicknesses[1, 7], thicknesses[2, 12] = 0.3, 0.05
-scattering = np.array([0.99999, 0.9999, 0.93])[:, None] * thicknesses
-Leg_coeffs = np.array([np.append(Leg_coeffs_all_C[0], [0, 0]), 0.8**degrees, 0.65**degrees])
-tau_arr_D = np.cumsum(np.sum(thicknesses, axis=0))
-omega_arr_D = np.sum(scattering, axis=0) / np.sum(thicknesses, axis=0)
-Leg_coeffs_all_D = scattering.T @ Leg_coeffs / np.sum(scattering, axis=0)[:, None]
+thicknesses = np.diff(tau_arr_C, prepend=0) / 20
+thicknesses[7] = 0.3
+tau_arr_D = np.cumsum(thicknesses)
+omega_arr_D = np.full(tau_arr_C.size, 1 - 1e-5)
+omega_arr_D[7] = 1 - 1e-4
+omega_arr_D[8:] = 0.9
+Leg_coeffs_all_D = np.pad(Leg_coeffs_all_C, ((0, 0), (0, NQuad_D - NQuad_C)))
+Leg_coeffs_all_D[7] = 0.8 ** np.arange(NQuad_D + 1)
 
 
 def _pydisort_C(**kwargs):
     kwargs.setdefault("radii_arr", radii_arr_C)
     return PythonicDISORT.pydisort(
-        tau_arr_C, np.full(tau_arr_C.size, 0.99999),
+        tau_arr_C, np.full(tau_arr_C.size, 1 - 1e-5),
         Leg_coeffs_all_C,
         mu0, I0, 0,
         NQuad_C,
@@ -97,17 +95,18 @@ def _pydisort(Leg_coeffs_all, **kwargs):
 
 # ===== Accuracy tests =====
 
-# REVIEW (2026-12-29): new case D; last assertion is new
 @pytest.mark.parametrize("case", ["A", "B", "C", "D"])
 def test_PS_vs_Stamnes_DISORT(case):
     # Stamnes' DISORT (single precision) with DO_PSEUDO_SPHERE = TRUE, EARTH_RADIUS = `earth_radius`, H_LYR =
     # `altitudes`, a Lambertian surface and USRANG = TRUE, at the top and bottom of the atmosphere and random test
-    # points (`PS_test.ipynb`); in case C also at the test points of test problem 16 and in the direction of the beam, in
-    # case D also in the middle of every layer.
+    # points (`PS_test.ipynb`); in case C also at the test points of test problem 16 and in the direction of the beam,
+    # in case D also in the middle of every layer.
+    
     # Stamnes' DISORT always delta-M scales with the moment of degree NSTR, which is zero in cases A and C.
     # Case C is test problem 16 of Stamnes' DISORT, which evaluates only the upward intensities at the top of the
     # atmosphere; here both hemispheres (including the direction of the beam), depths down to the surface and the
     # fluxes are compared too.
+    
     # With delta-M scaling (cases B and D), Stamnes' DISORT attenuates the direct beam with the layer cosines of the
     # delta-scaled atmosphere, whereas PythonicDISORT uses the slant optical depth of the unscaled atmosphere.
     # The tau-derivative of the net flux is not compared, see `run_disort` in `PS_test.ipynb`.

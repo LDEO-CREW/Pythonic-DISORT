@@ -116,7 +116,6 @@ def _assemble_intensity_and_fluxes(
     | `b_pos_at_nodes`        | `NFourier x NQuad/2`                   | Fourier modes of `b_pos` at the upward quadrature nodes
     | `b_neg_at_nodes`        | `NFourier x NQuad/2`                   | Same of `b_neg` at the downward quadrature nodes
     | `C_collect`             | `NFourier x NLayers x NQuad`           |
-    | `GC_collect`            | `NFourier x NLayers x NQuad x NQuad`   |
     | `tau_rates`             | `NFourier x NLayers x NQuad`           | Rate of each exponential with respect to `tau`
     | `scaled_tau_refs`       | `NLayers x NQuad`                      | Delta-scaled optical depth at which each exponential equals 1
     """
@@ -219,7 +218,6 @@ def _assemble_intensity_and_fluxes(
         use_banded_solver_NLayers,
     )
 
-    GC_collect = G_collect * C_collect[:, :, None, :]
     tau_rates = scale_tau[None, :, None] * K_collect
     # Each exponential is measured from the boundary of its layer where it is largest, so it equals 1 there and cannot
     # overflow: the bottom if its eigenvalue is positive, the top if negative. These are Stamnes-Conklin's substitutions
@@ -325,8 +323,8 @@ def _assemble_intensity_and_fluxes(
             exponentials = np.exp(K_collect[:Nm, l, :] * (scaled_tau[:, None] - scaled_tau_refs[l, :])[None, :, :])   # (Nm, Ntau, NQuad)
         um = np.einsum(
             "mtij, mtj -> mit",
-            GC_collect[:Nm, l, nodes, :],
-            exponentials * tau_rates[:Nm, l, :] ** tau_derivative_order,
+            G_collect[:Nm, l, nodes, :],
+            C_collect[:Nm, l, :] * exponentials * tau_rates[:Nm, l, :] ** tau_derivative_order,
         )
         if there_is_beam_source:
             beam_deriv = scale_tau[l] ** tau_derivative_order * _beam_tau_derivative(
@@ -512,7 +510,7 @@ def _assemble_intensity_and_fluxes(
         # `subroutines.generate_diff_act_flux_funcs` integrates the zeroth Fourier mode at the quadrature nodes
         u0._at_quad_nodes = u0_at_nodes  # Attach the function
         # Hereafter `_um_at_nodes` serves only the fluxes and `u0_at_nodes`, i.e. the zeroth Fourier mode, so free the rest.
-        GC_collect = GC_collect[:1].copy()
+        G_collect = G_collect[:1].copy()
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Attach other useful attributes

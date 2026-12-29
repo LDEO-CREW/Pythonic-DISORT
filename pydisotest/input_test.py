@@ -100,7 +100,7 @@ def test_invalid_inputs(case):
         solve(**changes)
 
 
-# REVIEW (2026-12-29): new test; replaces the cases of `INVALID` with NaN or masks
+
 @pytest.mark.parametrize("missing", MISSING.values(), ids=MISSING)
 def test_missing_inputs(missing):
     """Do missing values, i.e. NaN or masked ones, cause an error if they are in the medium or the direct beam, and a NaN
@@ -144,7 +144,6 @@ def test_missing_inputs(missing):
         assert np.any(np.isnan(solve(**changes)[-1](tau_eval, phi0))), f"The missing values of {name} have no effect"
 
 
-# REVIEW (2026-12-29): NaN added to the cases with `tau`
 INVALID_FOR_OUTPUTS = {  # `tau`, `tau_derivative_order` and part of the error message. NaN must not hide the other value
     "tau above the atmosphere": ([np.nan, -0.1], 0, "outside the tau range"),
     "tau below the atmosphere": ([np.nan, tau_arr[-1] + 0.1], 0, "outside the tau range"),
@@ -167,7 +166,7 @@ def test_invalid_inputs_of_outputs(case):
                 pytest.fail(f"{name} accepts it (NT_cor={NT_cor})")
 
 
-# REVIEW (2026-12-29): new check with NaN
+
 def test_mu_beyond_1():
     """With `interpolate_mu` do the outputs reject `mu` beyond -1 and 1?
 
@@ -181,11 +180,11 @@ def test_mu_beyond_1():
             u(mu, tau_eval, phi_eval)
 
 
-# REVIEW (2026-12-29): new test
+
 @pytest.mark.parametrize("missing", MISSING.values(), ids=MISSING)
 def test_missing_points(missing):
-    """If a coordinate of a point is missing, i.e. NaN or masked, are the outputs NaN there, as if xarray or SciPy
-    interpolated them, and unchanged at the other points?
+    """If a coordinate of a point is missing, i.e. NaN or masked, are the outputs NaN there (as if xarray or SciPy
+    interpolated them) and unchanged at the other points?
 
     Catches: the use of the number under a mask (until version 2.0.4).
     If it fails: the message or the traceback names the output. If only "masked" fails, the output does not pass that argument
@@ -292,7 +291,7 @@ def test_units():
     })
 
 
-# REVIEW (2026-12-29): new checks: masked floats, types of `mu`, `tau` and `phi`
+
 @pytest.mark.parametrize("convert", [np.ndarray.tolist, np.ma.masked_array], ids=["lists", "masked arrays"])
 def test_types_of_inputs(convert):
     """Can lists and masked arrays without masked values be passed instead of arrays, and arrays without axes instead of

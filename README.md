@@ -8,8 +8,8 @@ The PythonicDISORT package is a Discrete Ordinates Solver for the (1D) Radiative
 in a plane-parallel, horizontally homogeneous atmosphere, with optional pseudo-spherical correction for a low sun.
 It is coded entirely in Python 3 and is a re-implementation rather than a wrapper.
 
-**As of v2.0, PythonicDISORT runs at one-third to two-thirds the speed of FORTRAN DISORT
-for typical problems (16 to 32 streams, 10 to 50 layers) while being NumPy and Scipy only**.
+**As of v2.0, PythonicDISORT computes intensities at one-third to two-thirds the speed of FORTRAN DISORT
+for typical problems (16 to 32 streams, 10 to 50 layers) while being NumPy and SciPy only**.
 PythonicDISORT is intended to be easier to install, use, and modify than FORTRAN-based Discrete Ordinates Solvers.
 
 PythonicDISORT is based on Stamnes' FORTRAN DISORT (see References, in particular [2, 3, 8]),
@@ -128,5 +128,7 @@ Science and Technology Center (STC) (Award #2019625) under which this package wa
 
 13) Arne Dahlback and Knut Stamnes. 1991. *A new spherical model for computing the radiation field available for photolysis and heating at twilight.* https://doi.org/10.1016/0032-0633(91)90061-E.
 
-14) Trefethen, L. N.. 1996. *Finite difference and spectral methods for ordinary and partial differential equations.* https://people.maths.ox.ac.uk/trefethen/pdetext.html.
+14) Xianqiang He and Knut Stamnes and Yan Bai and Wei Li and Difeng Wang. 2018. *Effects of Earth curvature on atmospheric correction for ocean color remote sensing.* https://doi.org/10.1016/j.rse.2018.02.042.
+
+15) Trefethen, L. N.. 1996. *Finite difference and spectral methods for ordinary and partial differential equations.* https://people.maths.ox.ac.uk/trefethen/pdetext.html.
 

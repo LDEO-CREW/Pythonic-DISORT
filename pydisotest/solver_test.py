@@ -59,7 +59,6 @@ CASES = {
     "delta-M scaling, boundary functions": dict(**delta_M, b_pos=b_pos_function, b_neg=b_neg_function, BDRF=BDRF_function),
     # `compute_Chapman_factors` in `subroutines.py`; `mu0`, `mu0_arr` and `scaled_mu0_arr` may be mixed up anywhere
     "pseudo-spherical": dict(**delta_M, **pseudo_spherical),
-    # REVIEW (2026-12-29): new case
     # If only this one fails: `reflected_beam`, and `mu0` in the BDRF
     "pseudo-spherical, boundary functions": dict(
         **delta_M, **small_planet, b_pos=b_pos_function, b_neg=b_neg_function, BDRF=BDRF_function
@@ -193,7 +192,7 @@ def test_fluxes(case):
     assert_small({name: relative_difference(outputs[name](tau), references[name]) for name in references})
 
 
-# REVIEW (2026-12-29): was one test with the next; the cases in which the beam grows or is nearly constant are new
+
 RESONANT_BEAMS = {  # The changes to the problem, and the relative distance of the reference from the resonance
     "plane-parallel": (dict(mu0=0.7), 1e-4),
     "beam which grows downward": ({**pseudo_spherical, "mu0": 0.11}, 1e-4),

@@ -77,13 +77,11 @@ CASES = {
     "plane-parallel": {},
     "one layer": lowest_layers(1, **delta_M),
     "two layers": lowest_layers(2, **delta_M),
-    # REVIEW (2026-12-29): changed case: the beam now grows downward in the second layer
     "pseudo-spherical": pseudo_spherical,
     "NFourier = 1": dict(NFourier=1),
     "NFourier = 3": dict(NFourier=3),
     "thick layers": lowest_layers(2, **delta_M, tau_arr=300 * tau_arr, mu0=0.1),
 }
-
 
 @pytest.mark.parametrize("case", CASES)
 def test_NT_corrections(case):

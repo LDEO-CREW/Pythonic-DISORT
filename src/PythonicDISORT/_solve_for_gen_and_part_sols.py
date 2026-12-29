@@ -190,14 +190,14 @@ def _solve_for_gen_and_part_sols(
         # Build eigenvector matrix from four blocks
         eigenvecs_GmG_arr /= 2
         eigenvecs_GpG_arr = amb @ (eigenvecs_GmG_arr / K_arr_pos[:, None, :])
-        G_np_arr = eigenvecs_GpG_arr + eigenvecs_GmG_arr
-        G_pp_arr = eigenvecs_GpG_arr - eigenvecs_GmG_arr
         
-        G_collect[no_shortcut_indices, :N, :N] = G_pp_arr
-        G_collect[no_shortcut_indices, N:, N:] = G_pp_arr
-        G_collect[no_shortcut_indices, :N, N:] = G_np_arr
-        G_collect[no_shortcut_indices, N:, :N] = G_np_arr
+        # Delete after use to lower the memory peak
+        del apb, amb
         
+        # Swapping the halves of an eigenvector for k gives one for -k (section 3.4), so G_pp = G_nn and G_np = G_pn
+        G_collect[no_shortcut_indices, :N, :N] = G_collect[no_shortcut_indices, N:, N:] = eigenvecs_GpG_arr - eigenvecs_GmG_arr
+        G_collect[no_shortcut_indices, :N, N:] = G_collect[no_shortcut_indices, N:, :N] = eigenvecs_GpG_arr + eigenvecs_GmG_arr
+
         if there_is_iso_source:
             # One smaller-dim solve instead of the inverse of G
             # The pairs of mode 0 come first and their flat indices are their layers; refer to the note for developers

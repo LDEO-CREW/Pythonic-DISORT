@@ -62,13 +62,11 @@ FOURIER_ERRORS = {
     "transmitted b_pos": dict(b_pos=b_pos_function),
     "beam reflected by a BDRF list": dict(BDRF=BDRF_modes),
     "beam reflected by a BDRF function": dict(BDRF=BDRF_function),
-    # REVIEW (2026-12-29): new case
     # With hardly any scattering the reflected beam dominates the last mode, else the Fourier error does not depend on it
     "pseudo-spherical beam reflected by a BDRF function": dict(
         **small_planet, BDRF=BDRF_function, omega_arr=np.full(3, 1e-6), s_poly_coeffs=quadratic_source
     ),
 }
-
 
 @pytest.mark.parametrize("case", FOURIER_ERRORS)
 def test_Fourier_error(case):

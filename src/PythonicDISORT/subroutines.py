@@ -599,6 +599,8 @@ def plot_heating_rate(flux_up, flux_down, title, results=None):
     """Plots the heating rate per unit optical depth against the optical depth ``tau``.
     This is the ``tau``-derivative of the upward minus (total) downward flux;
     it is negative where the atmosphere cools.
+    Do not use it with ``radii_arr`` (i.e. with pseudo-spherical correction), instead
+    use actinic fluxes to compute heating rates.
     Requires Matplotlib, which is not installed with PythonicDISORT.
 
     Parameters
@@ -728,7 +730,7 @@ def plot_TOA_upward_intensity(u_at_mu, mu0, phi0, title, radii_arr=np.array([]))
     _cf = ax.contourf(PHI, MU, u_at_mu(mu_plot, 0, phi_plot), levels=20)
     if np.size(radii_arr) > 0:
         mu_horizon = np.sqrt(1 - (radii_arr[-1] / radii_arr[0]) ** 2)
-        ax.fill_between(phi_plot, 0, mu_horizon, facecolor="none", edgecolor="red", hatch="//", label="Unphysical")
+        ax.fill_between(phi_plot, 0, mu_horizon, facecolor="none", edgecolor="red", alpha=0.5, hatch="/", label="Unphysical")
     if mu0 > 0:
         ax.plot(phi0, mu0, "o", color="red", label=r"$(\phi_0, \mu_0)$")
         ax.legend(loc="lower right", bbox_to_anchor=(1.35, 1.02))

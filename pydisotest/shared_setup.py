@@ -33,7 +33,6 @@ radii_arr = 6371.0 + np.array([60, 20, 5, 0])
 # The direct beam grows downward in the thin second layer, where one of `tau_eval` is: the sun is low, and the lower the point,
 # the less slanted is the path of the beam through the thick first layer
 pseudo_spherical = dict(tau_arr=np.array([1.1, 1.2, 2.5]), radii_arr=radii_arr, mu0=0.1)
-# REVIEW (2026-12-29): new, for the two new cases with `small_planet`
 # The same, but the atmosphere is as thick as its planet, so that enough of the beam reaches the surface to test its reflection
 small_planet = {**pseudo_spherical, "radii_arr": np.array([3, 2, 1, 0.5])}
 

@@ -66,7 +66,6 @@ def test_linear_spline():
     })
 
 
-# REVIEW (2026-12-29): new test
 def test_plots():
     """Integrated over each layer is the plotted heating rate the change of the net flux across it? Is the plotted intensity
     that of each azimuthal angle? Can the plots be made with and without their optional arguments?"""
@@ -120,7 +119,6 @@ def test_axes(name):
         assert np.shape(func(*[np.full(length, 0.5) for length in lengths[:Nargs]])) == first_axes + lengths[:Nargs]
 
 
-# REVIEW (2026-12-29): new test
 def test_masked_values():
     """Do masked values have the same effect as NaN, whatever numbers are under the mask?
 
