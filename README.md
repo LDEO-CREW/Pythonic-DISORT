@@ -31,7 +31,8 @@ Also see the accompanying Jupyter Notebook `Pythonic-DISORT.ipynb` in the `docs`
 of our GitHub repository.
 This Jupyter Notebook provides comprehensive documentation, suggested inputs, explanations, 
 mathematical derivations and verification tests.
-It is highly recommended that new users read the non-optional parts of sections 1 and 2.
+
+It is highly recommended that new users read the non-optional parts of sections 1 and 2. *Usage warning:* although `f_arr`, `NT_cor` and `radii_arr` are operationally important, they are disabled by default, and enabling them results in counter-intuitive behavior like the integral of the intensity not exactly equaling the flux.
 
 ## PyTest and examples of how to use PythonicDISORT
 
