@@ -46,6 +46,7 @@ Hapke_BDRF_Fourier_modes = [
     )[0] / ((1 + (m == 0)) * pi))
     for m in range(12)
 ]
+
 # 7e: the emissivity of the surface is consistent with the BDRF in accordance with Kirchhoff's law
 emissivity = generate_emissivity_from_BDRF(6, Hapke_BDRF_Fourier_modes)
 B_surface = blackbody_contrib_to_BCs(320, WVNMLO, WVNMHI)

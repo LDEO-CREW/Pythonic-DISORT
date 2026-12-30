@@ -8,6 +8,7 @@ from functools import lru_cache
 _rng = np.random.default_rng()  # For `compute_BC_Fourier_modes`; it leaves the global random state of users alone
 
 
+
 def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
     """Given a polynomial C_0 + C_1 x + ... C_n x^n and the change of variable y = ax + b,
     determine the coefficients of the same polynomial in y, D_0 + D_1 y + ... D_n y^n.
@@ -235,6 +236,7 @@ def compute_BC_Fourier_modes(b, mu, phi0, NFourier, Nphi=256):
                 )
             return (values[:, :-1] @ Fourier_weights).T.reshape(shape)
         b = values[:, 0]
+
     modes = np.zeros((NFourier, mu.size))
     modes[0] = _masked_to_nan(b)
     return modes.reshape(shape)
@@ -273,6 +275,7 @@ def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
             (mu.size, neg_mup.size, Nphi_BDRF),
         )
         return np.moveaxis(BDRF_values @ Fourier_weights, -1, 0).reshape(shape)
+
     modes = np.zeros((NFourier, mu.size, neg_mup.size))
     for m, mode in enumerate(BDRF[:NFourier]):
         if callable(mode):
@@ -308,9 +311,11 @@ def compute_Chapman_factors(mu0, radii_arr):
     """
     mu0, radii_arr = _masked_to_nan(mu0), _masked_to_nan(radii_arr)
     NLayers = np.shape(radii_arr)[0] - 1  # This relationship with `NLayers` is verified in `pydisort`
+
     # The Chapman factors do not depend on the unit of length, so the radii are scaled by the top (largest) radius
     # to lie in (0, 1], which prevents overflow when they are squared or summed below
     radii_arr = radii_arr / radii_arr[0]
+
     # The beam which reaches the bottom of layer l is closest to the centre of the planet at the distance `closest[l]`,
     # and it crosses the boundary of radius r at the distance sqrt(r^2 - closest[l]^2) along the beam from that point
     closest = np.sqrt(1 - mu0 * mu0) * radii_arr[1:]    # (NLayers,)
@@ -321,6 +326,7 @@ def compute_Chapman_factors(mu0, radii_arr):
             0,
         )
     )
+
     # The slant path across a layer is the difference of `along_beam` between its boundaries and the vertical path
     # is the difference of their radii; the ratio is written as below to avoid subtracting nearly equal numbers
     return np.divide(
@@ -334,6 +340,7 @@ def compute_Chapman_factors(mu0, radii_arr):
 
 # The cached nodes and weights are never modified: `Gauss_Legendre_quad` returns new arrays.
 _roots_legendre = lru_cache(maxsize=32)(sc.special.roots_legendre)
+
 def Gauss_Legendre_quad(N, c=0, d=1):
     """Generates Gauss-Legendre quadrature zero points and weights for integration from c to d.
 
@@ -628,11 +635,13 @@ def plot_heating_rate(flux_up, flux_down, title, results=None):
     tau_arr = flux_up.tau_arr
     tops = np.concatenate([[0], np.nextafter(tau_arr[:-1], np.inf)])
     tau_plot = np.linspace(tops, tau_arr, 5000 // tau_arr.size).T.ravel()
+
     fig, ax = plt.subplots(figsize=(9, 5))
     ax.plot(flux_up(tau_plot, 1) - np.sum(flux_down(tau_plot, 1), axis=0), tau_plot, label="PythonicDISORT")
     if results is not None:
         ax.plot(results["dfdt"], results["utau"], "ko", fillstyle="none", label="Stamnes' DISORT")
         ax.legend()
+
     ax.axvline(0, color="0.8", zorder=0)
     ax.set_xlabel("Heating rate per unit optical depth")
     ax.set_ylabel(r"$\tau$")
@@ -677,6 +686,7 @@ def plot_intensity_against_mu(u_at_mu, tau, phi, title, mu0=None, umu=None, uu=N
     phi = np.atleast_1d(_masked_to_nan(phi))
     mu_plot = np.concatenate([-np.linspace(1, 0.01, 100), np.linspace(0.01, 1, 100)])
     values = u_at_mu(mu_plot, tau, phi)
+
     fig, ax = plt.subplots(figsize=(9, 5))
     for j in range(phi.size):
         color = f"C{j + (j >= 3)}"  # Skips the red C3 of the direct beam
@@ -687,6 +697,7 @@ def plot_intensity_against_mu(u_at_mu, tau, phi, title, mu0=None, umu=None, uu=N
         ax.plot([], [], "ko", fillstyle="none", label="Stamnes' DISORT")
     if mu0 is not None:
         ax.axvline(-mu0, color="red", label="Direct beam")
+
     ax.set_xlabel(r"$\mu$")
     ax.set_ylabel("Intensity")
     ax.set_title(title + rf" at $\tau = {tau:.3g}$")
@@ -726,6 +737,7 @@ def plot_TOA_upward_intensity(u_at_mu, mu0, phi0, title, radii_arr=np.array([]))
     mu_plot = np.linspace(0.02, 1, 50)
     phi_plot = np.linspace(0, 2 * pi, 73)
     PHI, MU = np.meshgrid(phi_plot, mu_plot)
+
     fig, ax = plt.subplots(figsize=(9, 6), subplot_kw={"projection": "polar"})
     _cf = ax.contourf(PHI, MU, u_at_mu(mu_plot, 0, phi_plot), levels=20)
     if np.size(radii_arr) > 0:
@@ -734,6 +746,7 @@ def plot_TOA_upward_intensity(u_at_mu, mu0, phi0, title, radii_arr=np.array([]))
     if mu0 > 0:
         ax.plot(phi0, mu0, "o", color="red", label=r"$(\phi_0, \mu_0)$")
         ax.legend(loc="lower right", bbox_to_anchor=(1.35, 1.02))
+
     ax.set_rlim(1.0, 0.0)
     ax.set_xlabel(r"$\phi$")
     ax.text(1, 0.75, r"$\mu$", transform=ax.transAxes, rotation=0, ha="center", va="center")
@@ -864,6 +877,7 @@ def transform_weights(weights, c, d, a, b):
     return weights * (d - c) / (b - a)
 
 
+
 # ==========================================================================================================================
 # Private functions called in the solver
 # ==========================================================================================================================
@@ -908,6 +922,7 @@ def _Fourier_error(um_last, cos_last, u, known_Fourier_error):
     """
     if known_Fourier_error is not None:
         return np.nan if np.any(np.isnan(u)) else known_Fourier_error
+
     u_abs = np.abs(u)
     last_term = np.abs(um_last[:, :, None] * cos_last[None, None, :])
     # Division by infinity excludes the points where the intensity is negligible. 
@@ -956,12 +971,14 @@ def _asso_leg_recurrence_coeffs(NFourier, NLeg):
     c1[:2] = c2[:2] = 0
     c1[ells >= NLeg] = 0
     c2[ells >= NLeg] = 0
+
     # Factors of the diagonal seeds, for all orders at once via a cumulative product over `m`; zero for m >= NLeg
     diag_factors = np.cumprod(
         np.concatenate([[1.0], -np.sqrt((2 * ms_all[1:] - 1) / (2 * ms_all[1:]))])
     ) * (ms_all < NLeg)
     # Factors of the first step of the recurrence
     first_step = np.sqrt(2 * ms_all + 1) * (ms_all + 1 < NLeg)
+
     outputs = (c1[:, :, None], c2[:, :, None], diag_factors[:, None], first_step[:, None])
     for array in outputs:
         array.setflags(write=False)

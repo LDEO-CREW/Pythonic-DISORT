@@ -68,6 +68,7 @@ def _solve_for_gen_and_part_sols(
     | `omega_times_Leg_collect`   | `NFourier x NLayers x NLeg`            | Scattering kernel coefficients; entry [m, l, r] has degree m + r
 
     """
+
     # ==========================================================================================================================
     # Assemble system and diagonalize coefficient matrix
     # Refer to section 3.3.2 of the Comprehensive Documentation
@@ -106,6 +107,7 @@ def _solve_for_gen_and_part_sols(
             asso_leg_table = _asso_leg_table(mu_arr_pos, NFourier, NLeg)
         else:
             asso_leg_table = _cached_asso_leg_table(N, None, NLeg)[:NFourier]
+
     if there_is_iso_source:
         G_inv_mu_inv_0 = np.empty((NLayers, NQuad))
     # --------------------------------------------------------------------------------------------------------------------------
@@ -117,6 +119,7 @@ def _solve_for_gen_and_part_sols(
     ms = np.arange(NFourier)
     ells = np.minimum(ms[:, None] + np.arange(NLeg)[None, :], NLeg - 1)                           # (NFourier, NLeg)
     omega_times_Leg_collect = omega_times_Leg_coeffs[:, ells].transpose(1, 0, 2)                  # (NFourier, NLayers, NLeg)
+
     no_shortcut = (ms[:, None] < scattered_mode_counts[None, :]).ravel()                          # (NFourier * NLayers,)
     no_shortcut_indices = np.flatnonzero(no_shortcut)
     shortcut_indices = np.flatnonzero(~no_shortcut)
@@ -143,6 +146,7 @@ def _solve_for_gen_and_part_sols(
     )
     apb.reshape(-1, N * N)[:, ::N + 1] -= M_inv                                                      # batched diag-sub
     amb.reshape(-1, N * N)[:, ::N + 1] -= M_inv
+
     if there_is_beam_source:
         X_temp = (
             (2 * I0_div_4pi) * (2 - (m_ns == 0))[:, None] * asso_leg_table[m_ns, :, N] * omega_times_Leg_ns
@@ -151,6 +155,7 @@ def _solve_for_gen_and_part_sols(
         # the minus sign of the source is absorbed into them
         X_sum = 2 * M_inv * (X_temp[:, :, 1::2] @ asso_leg_odd)[:, 0, :]
         X_diff = -2 * M_inv * (X_temp[:, :, 0::2] @ asso_leg_even)[:, 0, :]
+
     # Free the per-pair intermediates so that they do not add to the memory peak of the diagonalization
     del asso_leg_even, asso_leg_odd
     # --------------------------------------------------------------------------------------------------------------------------

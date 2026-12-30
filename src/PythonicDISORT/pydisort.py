@@ -268,13 +268,16 @@ def pydisort(
         NFourier = 1 # We only need to solve for the 0th Fourier mode to compute the flux
     elif NFourier is None:
         NFourier = NQuad
+
     if np.all(s_poly_coeffs == 0):
         Nscoeffs = 0
     else:
         Nscoeffs = np.shape(s_poly_coeffs)[1]
+
     NLayers = tau_arr.size
     if f_arr.size == 1 and NLayers > 1:
         f_arr = np.full(NLayers, f_arr[0]) # Broadcast scalar `f_arr` to all layers
+
     tau_arr_with_0 = prepend(tau_arr, NLayers, 0)
     thickness_arr = np.diff(tau_arr_with_0)
     NLeg_all = np.shape(Leg_coeffs_all)[1]
@@ -292,12 +295,14 @@ def pydisort(
     # Single-scattering albedo must be between 0 and 1, excluding 1
     if not (np.all(omega_arr >= 0) and np.all(omega_arr < 1)):
         raise ValueError("Single-scattering albedo must be between 0 and 1, excluding 1.") 
+
     # There must be a positive number of Legendre coefficients each with magnitude <= 1
     # The user must supply at least as many phase function Legendre coefficients as intended for use
     if not NLeg > 0:
         raise ValueError("The number of phase function Legendre coefficients must be positive.") 
     if not NLeg <= NLeg_all:
         raise ValueError("`NLeg` (defaults to `NQuad`) cannot be larger than the number of phase function Legendre coefficients provided.")
+
     # Ensure that the first dimension of the following inputs corresponds to the number of layers
     if not np.shape(Leg_coeffs_all)[0] == NLayers:
         raise ValueError("The zeroth dimension of the shape of `Leg_coeffs_all` does not match the number of layers which is deduced from the length of `tau_arr`.")
@@ -307,12 +312,14 @@ def pydisort(
         raise ValueError("The length of `f_arr` does not match the number of layers which is deduced from the length of `tau_arr`.")
     if there_is_iso_source and not np.shape(s_poly_coeffs)[0] == NLayers:
         raise ValueError("The zeroth dimension of the shape of `s_poly_coeffs` does not match the number of layers which is deduced from the length of `tau_arr`.")
+
     # Value checks on the phase function Legendre coefficients
     if not np.all(omega_arr * Leg_coeffs_all[:, 0] == omega_arr):
         warnings.warn("The zeroth index phase function Legendre coefficient must be, and has been corrected to, 1.")
         Leg_coeffs_all[:, 0] = 1
     if not (np.all(-1 < Leg_coeffs_all[:, 1:]) and np.all(Leg_coeffs_all[:, 1:] < 1)):
         raise ValueError("The phase function Legendre coefficients must all be between -1 and 1 exclusive (only the zeroth coefficient can equal 1).")
+
     # Conditions on the number of quadrature angles (NQuad), Legendre coefficients (NLeg) and loops (NFourier)
     if not NQuad >= 2:
         raise ValueError("There must be at least two streams.")
@@ -325,6 +332,7 @@ def pydisort(
     # Not strictly necessary but there will be tremendous inaccuracies if this is violated
     if not NLeg <= NQuad:
         raise ValueError("There should be more streams than the number of phase function Legendre coefficients used.")
+
     # We require principal angles and a downward incident beam
     if not I0 >= 0:
         raise ValueError("The intensity of the incident beam cannot be negative.")
@@ -334,6 +342,7 @@ def pydisort(
     # `phi0` is also the azimuthal angle about which the BCs are even, so it is checked even without a beam
     if not (0 <= phi0 and phi0 < 2 * pi):
         raise ValueError("Provide the principal azimuthal angle `phi0` (must be between 0 and 2pi, excluding 2pi).")
+
     # The BCs are floats or functions; the Fourier modes of a function are computed by quadrature
     if not (callable(b_pos) or np.ndim(b_pos) == 0):
         raise ValueError("The bottom boundary condition `b_pos` must be a float or a function.")
@@ -348,15 +357,18 @@ def pydisort(
         warnings.warn("`Nphi_bpos` should be at least `NFourier` (defaults to `NQuad`), else the Fourier modes of `b_pos` may be inaccurate due to aliasing.")
     if callable(b_neg) and Nphi_bneg < NFourier:
         warnings.warn("`Nphi_bneg` should be at least `NFourier` (defaults to `NQuad`), else the Fourier modes of `b_neg` may be inaccurate due to aliasing.")
+
     # The fractional scattering must be between 0 and 1, excluding 1
     if not (np.all(0 <= f_arr) and np.all(f_arr < 1)):
         raise ValueError("The fractional scattering must be between 0 and 1, excluding 1.")
+
     # The minimum threshold is 3 else the matrix will not be banded
     if not use_banded_solver_NLayers >= 3:
         raise ValueError("The minimum threshold `use_banded_solver_NLayers` is 3, else the matrix will not be banded.")
     # Associated Legendre table caching mode
     if cache_asso_leg not in (None, "no_mu0", "mu0"):
         raise ValueError('`cache_asso_leg` must be one of None, "no_mu0" or "mu0".')
+
     # The radii of the layer boundaries must be positive and decrease from the top boundary to the bottom boundary
     Nradii = np.shape(radii_arr)[0]
     apply_PS_correction = (Nradii > 0)
@@ -365,6 +377,7 @@ def pydisort(
             raise ValueError("`radii_arr` must have one radius for each layer boundary, i.e. one more than the number of layers.")
         if not (np.all(np.diff(radii_arr) < 0) and radii_arr[-1] > 0):
             raise ValueError("The radii of the layer boundaries must be positive and strictly decreasing (top to bottom).")
+
     # The BDRF is a list of Fourier modes or a function, whose Fourier modes are computed by quadrature
     BDRF_is_function = callable(BDRF)
     if not (BDRF_is_function or isinstance(BDRF, list)):
@@ -378,6 +391,7 @@ def pydisort(
     # Post input checks setup
     # --------------------------------------------------------------------------------------------------------------------------
     Leg_coeffs = Leg_coeffs_all[:, :NLeg]
+
     # The BDRF Fourier modes in the solution; those beyond only singly reflect the direct beam (refer to sections 1.6.1
     # and 3.1.1 of the Comprehensive Documentation).
     NBDRF = NFourier if BDRF_is_function else len(BDRF)
@@ -399,7 +413,6 @@ def pydisort(
     # --------------------------------------------------------------------------------------------------------------------------
     # There is no scaling if f = 0
     if np.any(f_arr > 0):
-
         scale_tau = 1 - omega_arr * f_arr
         scaled_thickness_arr = scale_tau * thickness_arr
         scaled_tau_arr_with_0 = prepend(np.cumsum(scaled_thickness_arr), NLayers, 0)
@@ -434,6 +447,7 @@ def pydisort(
     # several threads at once
     is_delta_scaled = np.any(scale_tau != 1)
 
+    # Every output function must first convert its `tau` with `np.array(_masked_to_nan(tau), ndmin=1)`, and likewise its `phi`
     def _process_tau(tau, tau_derivative_order):
         """Checks the `tau` and `tau_derivative_order` of an output function;
         returns the layer indices and delta-scaled `tau` for the evaluation grid `tau`.
@@ -443,6 +457,7 @@ def pydisort(
             raise ValueError(f"tau input outside the tau range specified for the atmosphere, 0 to {tau_arr[-1]} per `tau_arr`.")
         if tau_derivative_order is True or tau_derivative_order not in (-1, 0, 1):
             raise ValueError("`tau_derivative_order` must be -1 (antiderivative), 0 or 1 (derivative).")
+
         # Atmospheric layer indices: smallest l with tau <= tau_arr[l], or the last layer if `tau` is NaN
         l = np.searchsorted(tau_arr[:-1], tau, side="left")
         if is_delta_scaled:
@@ -478,6 +493,7 @@ def pydisort(
         with np.errstate(divide="ignore"):
             mu0_arr = thickness_arr / np.diff(slant_tau_arr_with_0)
             scaled_mu0_arr = scaled_thickness_arr / np.diff(scaled_slant_tau_arr_with_0)
+
     # Transmittance of the direct beam at each delta-scaled layer boundary
     beam_arr_with_0 = np.exp(-scaled_slant_tau_arr_with_0) if there_is_beam_source else None
     # --------------------------------------------------------------------------------------------------------------------------

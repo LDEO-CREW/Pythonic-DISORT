@@ -22,7 +22,6 @@ phi0 = 0
 WVNMLO = 0
 WVNMHI = 50000
 
-
 B0, HH, W = 1, 0.06, 0.6
 
 
@@ -49,6 +48,7 @@ Hapke_BDRF_Fourier_modes = [
     )
     for m in range(512)
 ]
+
 # The emissivity of the surface is consistent with the BDRF in accordance with Kirchhoff's law of thermal radiation
 emissivity = generate_emissivity_from_BDRF(NQuad // 2, Hapke)
 B_surface = blackbody_contrib_to_BCs(300, WVNMLO, WVNMHI)

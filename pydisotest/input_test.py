@@ -100,7 +100,6 @@ def test_invalid_inputs(case):
         solve(**changes)
 
 
-
 @pytest.mark.parametrize("missing", MISSING.values(), ids=MISSING)
 def test_missing_inputs(missing):
     """Do missing values, i.e. NaN or masked ones, cause an error if they are in the medium or the direct beam, and a NaN
@@ -125,6 +124,11 @@ def test_missing_inputs(missing):
             solve(**{name: last_missing({**PROBLEM, "radii_arr": radii_arr}[name])})
             pytest.fail(f"{name} is accepted")
 
+    # LAPACK may mistake NaN in only some rows of a matrix for a singular one, if the layers are thick
+    near_horizon = dict(
+        BDRF=[lambda mu, neg_mup: missing(BDRF_mode_0(mu, neg_mup), mu[:, None] < 0.2)], tau_arr=20 * tau_arr, NQuad=16
+    )
+
     # The functions are called at `phi0`, the azimuth of `u` below, for what is only transmitted, and at the quadrature nodes,
     # which `phi0` is not, for their Fourier modes
     for name, changes in {
@@ -134,6 +138,8 @@ def test_missing_inputs(missing):
         "b_neg": dict(b_neg=last_missing(0.1)),
         "BDRF = [float]": dict(BDRF=[last_missing(0.2)]),
         "BDRF = [function]": dict(BDRF=[lambda mu, neg_mup: last_missing(BDRF_mode_0(mu, neg_mup))]),
+        "BDRF near the horizon, dense solver": near_horizon,
+        "BDRF near the horizon, banded solver": dict(**near_horizon, use_banded_solver_NLayers=3),
         "b_pos at phi0": dict(b_pos=lambda mu, phi: missing(b_pos_function(mu, phi), phi == phi0)),
         "b_pos elsewhere": dict(b_pos=lambda mu, phi: missing(b_pos_function(mu, phi), phi != phi0)),
         "b_neg at phi0": dict(b_neg=lambda mu, phi: missing(b_neg_function(mu, phi), phi == phi0)),
@@ -166,7 +172,6 @@ def test_invalid_inputs_of_outputs(case):
                 pytest.fail(f"{name} accepts it (NT_cor={NT_cor})")
 
 
-
 def test_mu_beyond_1():
     """With `interpolate_mu` do the outputs reject `mu` beyond -1 and 1?
 
@@ -178,7 +183,6 @@ def test_mu_beyond_1():
             u0(mu, tau_eval)
         with pytest.raises(ValueError, match="between -1 and 1"):
             u(mu, tau_eval, phi_eval)
-
 
 
 @pytest.mark.parametrize("missing", MISSING.values(), ids=MISSING)
@@ -289,7 +293,6 @@ def test_units():
         f"{name}; unit {unit}": relative_difference(value, references[name])
         for unit in (1e-20, 1e20) for name, value in solutions(unit).items()
     })
-
 
 
 @pytest.mark.parametrize("convert", [np.ndarray.tolist, np.ma.masked_array], ids=["lists", "masked arrays"])

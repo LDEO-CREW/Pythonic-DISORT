@@ -192,7 +192,6 @@ def test_fluxes(case):
     assert_small({name: relative_difference(outputs[name](tau), references[name]) for name in references})
 
 
-
 RESONANT_BEAMS = {  # The changes to the problem, and the relative distance of the reference from the resonance
     "plane-parallel": (dict(mu0=0.7), 1e-4),
     "beam which grows downward": ({**pseudo_spherical, "mu0": 0.11}, 1e-4),
@@ -256,8 +255,8 @@ def test_unusable_eigenvalues(NQuad, g):
     function needs more streams or delta-M scaling. An error would stop a long run, and any other values would be wrong.
 
     Catches: continuing with the real parts of the eigenvalues (until version 2.0.2).
-    If it fails: look after `np.linalg.eig` in `_solve_for_gen_and_part_sols.py`. If there is a `LinAlgError`, look after
-    `dgbsv` in `_solve_for_coeffs.py`; it depends on the LAPACK library whether a matrix with NaN counts as singular.
+    If it fails: look after `np.linalg.eig` in `_solve_for_gen_and_part_sols.py`. If there is a `LinAlgError`, look for
+    `solvable_modes` in `_solve_for_coeffs.py`; it depends on the LAPACK library whether a matrix with NaN counts as singular.
     """
     changes = dict(NQuad=NQuad, omega_arr=np.full(3, 0.99), Leg_coeffs_all=np.tile(g ** np.arange(NQuad), (3, 1)))
     for use_banded_solver_NLayers in (3, 5):  # The banded and the dense solver

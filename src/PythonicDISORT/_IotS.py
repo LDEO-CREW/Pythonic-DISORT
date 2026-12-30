@@ -96,6 +96,7 @@ def _build_IotS(
         scaled_tau_refs_with_beam = np.concatenate(
             [scaled_tau_refs_with_beam, scaled_tau_arr_with_0[beam_ref_boundaries, None]], axis=1
         )
+
     # Delta-scaled optical depth at the top and at the bottom of each layer; (NLayers, 2).
     scaled_tau_at_boundaries = np.stack([scaled_tau_arr_with_0[:-1], scaled_tau_arr_with_0[1:]], axis=1)
     # Each exponential term, times its amplitude, at the top and at the bottom of its layer; (NFourier, NLayers, 2, Nexp)
@@ -197,6 +198,7 @@ def _build_IotS(
         asso_leg_at_mu = _asso_leg_table(mu, Nm_src, NLeg)                                 # (Nm_src, NLeg, Nmu)
         asso_leg_even = np.ascontiguousarray(asso_leg_at_mu[:, 0::2].transpose(0, 2, 1))   # (Nm_src, Nmu, NLeg/2)
         asso_leg_odd = np.ascontiguousarray(asso_leg_at_mu[:, 1::2].transpose(0, 2, 1))
+
         even = asso_leg_even[:, None, :, :] @ moments_even[:Nm_src, entered_layers, :, :]  # (Nm_src, Nentered, Nmu, N)
         odd = asso_leg_odd[:, None, :, :] @ moments_odd[:Nm_src, entered_layers, :, :]
         exp_coeffs = np.empty((*even.shape[:3], Nexp))
@@ -204,6 +206,7 @@ def _build_IotS(
         exp_coeffs[:, :, :, N:NQuad] = even - odd
         if there_is_beam_source:
             exp_coeffs[:, :, :, NQuad] = beam_moments[:Nm_src, entered_layers, :] @ asso_leg_at_mu
+
         q_coeffs = asso_leg_at_mu[0].T @ poly_moments[entered_layers] if there_is_iso_source else None
         return exp_coeffs, q_coeffs
 
@@ -247,6 +250,7 @@ def _build_IotS(
             is_crossed = l[:, None] > np.arange(NLayers)[None, crossed_layers]
             scaled_tau_boundary = 0
             start_offset, end_offset = 0, 1
+
         exp_coeffs, q_coeffs = _source_function_coeffs(mu, Nm_src, entered_layers)
 
         # ---------------- Integrals of the source function across each crossed layer ----------------
@@ -301,6 +305,7 @@ def _build_IotS(
                 _poly_particular_solution(Nscoeffs, q_coeffs_l, mu, scaled_tau)
                 - integrating_factor_to_tau * _poly_particular_solution(Nscoeffs, q_coeffs_l, mu, scaled_tau_l_start)
             )
+
         if tau_derivative_order == 0:
             return um.transpose(0, 2, 1)
 
@@ -321,6 +326,7 @@ def _build_IotS(
             if there_is_iso_source:
                 Jm[0] += _poly_tau_derivative(Nscoeffs, q_coeffs_l, scaled_tau, -1)
             um = mu * um + Jm
+
         return (um * scale_tau[l][:, None] ** tau_derivative_order).transpose(0, 2, 1)
 
 
@@ -348,6 +354,7 @@ def _build_IotS(
         b_at_mu = np.empty((Nm, mu.size))
         mask_pos = mu > 0
         BDRF_at_mu = None
+
         # One evaluation of the BCs and the BDRF for `_boundary_modes` and `boundary_beyond`.
         if np.any(mask_pos):
             b_at_mu[:, mask_pos] = compute_BC_Fourier_modes(b_pos, mu[mask_pos], phi0, Nm, Nphi_bpos)
@@ -389,6 +396,7 @@ def _build_IotS(
         um, b_at_mu, BDRF_at_mu = _um_at_mu(mu, l, scaled_tau, tau_derivative_order, NFourier, NBDRF)
         cosines = np.cos(np.arange(NFourier)[:, None] * (phi0 - phi)[None, :])
         u = (um.reshape(NFourier, -1).T @ cosines).reshape(mu.size, tau.size, phi.size)
+
         um_last = um[-1]
         mask_pos = mu > 0
         # The Fourier modes of the BCs at `mu` and those of the BDRF at the upward `mu` and `mu0`
@@ -405,6 +413,7 @@ def _build_IotS(
             u[~mask_pos] += beyond
             um_last[~mask_pos] -= entering_last
         return u, um_last, cosines[-1]
+
 
     def u(mu, tau, phi, tau_derivative_order=0, return_Fourier_error=False):
         """
@@ -424,6 +433,7 @@ def _build_IotS(
             return u.reshape(shape)[()], _Fourier_error(um_last, cos_last, u, known_Fourier_error)
         else:
             return u.reshape(shape)[()]
+
     u._with_last_mode = _u_with_last_mode  # Attached for `_NT_corrections`
     # --------------------------------------------------------------------------------------------------------------------------
 

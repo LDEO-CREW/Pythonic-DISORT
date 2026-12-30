@@ -82,6 +82,7 @@ SLOW_EXPONENTIALS = {
     "beam which neither decays nor grows in the second layer": {**pseudo_spherical, "mu0": 0.11974118452679432},
 }
 
+
 @pytest.mark.parametrize("case", SLOW_EXPONENTIALS)
 def test_antiderivative_of_slow_exponentials(case):
     """Are the antiderivatives still accurate if an exponential of the solution hardly varies across a layer?

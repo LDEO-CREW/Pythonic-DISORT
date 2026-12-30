@@ -83,6 +83,7 @@ CASES = {
     "thick layers": lowest_layers(2, **delta_M, tau_arr=300 * tau_arr, mu0=0.1),
 }
 
+
 @pytest.mark.parametrize("case", CASES)
 def test_NT_corrections(case):
     """Do the NT corrections add the single scattering which the solver neglects (TMS) and, only downward and without

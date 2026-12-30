@@ -62,10 +62,12 @@ def _solve_for_coeffs(
     |      Variable       |             Shape            |
     | ------------------- | ---------------------------- |
     | `C_collect`         | `NFourier x NLayers x NQuad` | Stored as `NFourier x NLayers*NQuad` until it is returned
+    | `solvable_modes`    | `<= NFourier`                | Indices of the Fourier modes with a finite LHS matrix
     | `mathscr_v_top`     | `NLayers x NQuad`            | Particular solution for isotropic internal sources at the top of each layer
     | `mathscr_v_bottom`  | `NLayers x NQuad`            | Same but at the bottom of each layer
 
     """
+
     # ==========================================================================================================================
     # Solve for coefficients of homogeneous solution
     # Refer to sections 3.5.2 (single-layer) and 4 (multi-layer) of the Comprehensive Documentation
@@ -73,7 +75,14 @@ def _solve_for_coeffs(
 
     use_banded_solver = (NLayers >= use_banded_solver_NLayers)
     dim = NLayers * NQuad
-    C_collect = np.empty((NFourier, dim))
+    
+    # LAPACK may mistake NaNs for an exactly singular matrix, so modes with NaNs in the LHS are not solved. NaNs can only come
+    # from the BDRF or an unusable eigenvalue, which is NaN or exactly 0
+    is_solvable = np.all(K_collect[:, :, :N] > 0, axis=(1, 2))
+    is_solvable[:len(BDRF_at_nodes)] &= np.all(np.isfinite(BDRF_at_nodes), axis=(1, 2))
+    solvable_modes = np.flatnonzero(is_solvable)
+    
+    C_collect = np.full((NFourier, dim), np.nan)
     scaled_thickness_arr = np.diff(scaled_tau_arr_with_0)  # (NLayers,)
     if there_is_iso_source:
         mathscr_v_top = _poly_tau_derivative(Nscoeffs, mathscr_v_coeffs, scaled_tau_arr_with_0[:-1], 0)
@@ -110,11 +119,12 @@ def _solve_for_coeffs(
     else:
         LHS = np.zeros((dim, dim), order="F")
         sR, sC = LHS.strides
-        # Stacks for a single batched `np.linalg.solve` over all Fourier modes after the
+
+        # Stacks for a single batched `np.linalg.solve` over all solvable Fourier modes after the
         # assembly loop; this removes the per-mode LAPACK dispatch overhead. The banded
         # path keeps its per-mode loop as LAPACK's banded solver cannot batch-solve.
-        LHS_batch = np.empty((NFourier, dim, dim))
-        RHS_batch = np.empty((NFourier, dim))
+        LHS_batch = np.empty((solvable_modes.size, dim, dim))
+        RHS_batch = np.empty((solvable_modes.size, dim))
 
         def _block(i0, j0, nrows):
             """View into `LHS` of its block anchored at (i0, j0)."""
@@ -138,8 +148,8 @@ def _solve_for_coeffs(
     LHS_lp1_pp = _blocks_batched(N, 3 * N, N)
     LHS_lp1_np = _blocks_batched(2 * N, 3 * N, N)
 
-    # Some kind of loop over `NFourier` must exist since LAPACK's banded solver cannot batch-solve
-    for m in range(NFourier):
+    # Some kind of loop over the Fourier modes must exist since LAPACK's banded solver cannot batch-solve
+    for i, m in enumerate(solvable_modes):
         m_equals_0 = (m == 0)
         there_is_BDRF_mode = (NBDRF > m) 
         
@@ -193,7 +203,6 @@ def _solve_for_coeffs(
                 RHS[-N:] += reflected_beam * BDRF_at_mu0[m, :, 0] + (
                     R @ B_collect_m[-1, N:] - B_collect_m[-1, :N]
                 ) * beam_arr_with_0[-1]
-
             else:
                 RHS[-N:] -= B_collect_m[-1, :N] * beam_arr_with_0[-1]
         # --------------------------------------------------------------------------------------------------------------------------
@@ -240,20 +249,18 @@ def _solve_for_coeffs(
         if use_banded_solver:
             # LAPACK's banded solver is called directly instead of `scipy.linalg.solve_banded` which copies the LHS twice.
             _, _, C_collect[m, :], info = sc.linalg.lapack.dgbsv(Nsupsubdiags, Nsupsubdiags, LHS_dof, RHS, overwrite_ab=True)
-            if info > 0:  # `info = 1` indicates either an exactly singular matrix or NaNs in the matrix
-                if not np.any(np.isnan(K_collect_m)):
-                    raise np.linalg.LinAlgError("Singular matrix")  # Singular matrix, raised here and by `np.linalg.solve` on the dense path
-                C_collect[m, :] = np.nan
+            if info > 0:
+                raise np.linalg.LinAlgError("Singular matrix")  # Also raised by `np.linalg.solve` on the dense path
             LHS_dof[:] = 0  # It was overwritten by the LU factors
         else:
-            # Defer to the single batched solve over all Fourier modes below
-            LHS_batch[m] = LHS
-            RHS_batch[m] = RHS
+            # Defer to the single batched solve over all solvable Fourier modes below
+            LHS_batch[i] = LHS
+            RHS_batch[i] = RHS
         # --------------------------------------------------------------------------------------------------------------------------
         
     if not use_banded_solver:
-        # One batched call for all Fourier modes
-        C_collect = np.linalg.solve(LHS_batch, RHS_batch[:, :, None])[:, :, 0]
+        # One batched call for all solvable Fourier modes
+        C_collect[solvable_modes] = np.linalg.solve(LHS_batch, RHS_batch[:, :, None])[:, :, 0]
 
     # Swap the halves of the unknowns of each layer to match the order of `K_collect`
     return np.roll(C_collect.reshape((NFourier, NLayers, NQuad)), N, axis=2)

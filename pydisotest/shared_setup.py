@@ -21,6 +21,7 @@ PROBLEM = dict(
     radii_arr=np.array([]),
 )
 tau_arr, phi0 = PROBLEM["tau_arr"], PROBLEM["phi0"]
+
 # Two layers with a strong forward peak below one without, like clear sky above a cloud. Delta-M scaling allows any `f_arr`,
 # not only the recommended one
 delta_M = dict(
@@ -30,6 +31,7 @@ delta_M = dict(
 Rayleigh = dict(Leg_coeffs_all=np.tile([1, 0, 0.1], (3, 1)), NLeg=3)
 quadratic_source = np.array([[1.0, 0.5, -0.1], [2.0, 0.3, 0.2], [0.5, 0.1, 0.3]])
 radii_arr = 6371.0 + np.array([60, 20, 5, 0])
+
 # The direct beam grows downward in the thin second layer, where one of `tau_eval` is: the sun is low, and the lower the point,
 # the less slanted is the path of the beam through the thick first layer
 pseudo_spherical = dict(tau_arr=np.array([1.1, 1.2, 2.5]), radii_arr=radii_arr, mu0=0.1)

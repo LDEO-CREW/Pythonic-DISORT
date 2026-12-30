@@ -68,6 +68,7 @@ FOURIER_ERRORS = {
     ),
 }
 
+
 @pytest.mark.parametrize("case", FOURIER_ERRORS)
 def test_Fourier_error(case):
     """Is the Fourier error the largest relative change of the intensity by its last Fourier mode, `NFourier - 1`?
